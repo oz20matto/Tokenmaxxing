@@ -72,6 +72,9 @@ typedef NS_ENUM(NSInteger, TMState) {
 
 // Formatting in the current UI language.
 NSString *TMPct(double v);                 // "4.5%" / "4,5%"
+// Lead before TMPct. Italian rewrites a trailing "il "/"al " to match the number
+// ("l'8%", "all'80%", "lo 0%"). Other languages return `lead` unchanged.
+NSString *TMPctLead(NSString *lead, double pct);
 NSString *TMWhen(NSDate *d, NSDate *now);  // "tonight at 21:30", "tomorrow at 9:00", "on Dec 7"
 NSString *TMUntil(NSDate *d, NSDate *now); // "until Dec 8", "until 21:30"
 NSString *TMDuration(NSTimeInterval s);    // "13 d 18 h", "3 h 59 min"

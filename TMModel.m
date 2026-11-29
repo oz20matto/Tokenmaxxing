@@ -13,6 +13,25 @@ NSString *TMPct(double v) {
     return TMItalian() ? [s stringByReplacingOccurrencesOfString:@"." withString:@","] : s;
 }
 
+// Italian elides before a vowel sound (1, 8, 11, 80–89, 800–899) and uses
+// "lo"/"allo" before zero ("lo 0%", "allo 0,4%"). The whole number is the one
+// TMPct prints, so "1,5" and "8,2" elide and a value that rounds to 8 does too.
+NSString *TMPctLead(NSString *lead, double pct) {
+    if (!lead || !TMItalian() || !isfinite(pct)) return lead;
+    BOOL al = [lead hasSuffix:@"al "];
+    if (!al && ![lead hasSuffix:@"il "]) return lead;
+    double a = fabs(pct);
+    NSInteger whole = (a < 10 && fabs(a - round(a)) > 0.05) ? (NSInteger)floor(a) : (NSInteger)llround(a);
+    BOOL vowel = whole == 1 || whole == 8 || whole == 11
+        || (whole >= 80 && whole <= 89) || (whole >= 800 && whole <= 899);
+    NSString *art = vowel ? (al ? @"all'" : @"l'")
+                          : whole == 0 ? (al ? @"allo " : @"lo ")
+                                       : (al ? @"al " : @"il ");
+    NSString *was = al ? @"al " : @"il ";
+    if ([art isEqualToString:was]) return lead;
+    return [[lead substringToIndex:lead.length - was.length] stringByAppendingString:art];
+}
+
 NSInteger TMDayDistance(NSDate *d, NSDate *now);
 BOOL TMDayElides(NSDate *d);
 NSString *TMSpokenWhen(NSDate *d, NSDate *now, BOOL withClock);

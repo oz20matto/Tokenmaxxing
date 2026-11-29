@@ -91,8 +91,9 @@ static NSString *enabledKey(NSString *k) { return [@"enabled." stringByAppending
     self.busy = YES;
     [self updateUI];
     NSArray *keys = [self enabledKeys];
-    // Ollama is instant; then the TUIs (~10 s each). Claude last: on first launch it waits for
-    // the keychain permission and must not hold up the other readers.
+    // Ollama first: instant when its app is open, 2-25 s when it is closed and the
+    // headless read starts the server. Then the TUIs (~10 s each). Claude last: on first
+    // launch it waits for the keychain permission and must not hold up the other readers.
     NSArray *order = [@[@"ollama", @"kimi", @"grok", @"claude"] filteredArrayUsingPredicate:
                       [NSPredicate predicateWithBlock:^BOOL(NSString *k, id b) { return [keys containsObject:k]; }]];
     dispatch_async(self.queue, ^{

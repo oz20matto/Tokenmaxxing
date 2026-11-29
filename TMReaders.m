@@ -168,15 +168,12 @@ static NSDictionary *httpJSON(NSString *method, NSString *url, NSDictionary *hea
 
 static NSDate *isoDate(id v) {
     if (![v isKindOfClass:NSString.class]) return nil;
-    // Z and ±hhmm are absolute. A colon in the offset (±hh:mm) is a separate flag,
-    // and fractional seconds are too: try each mix. A string with no zone is left
-    // unparsed — these APIs send a zone, and a bare timestamp is not assumed UTC.
+    // Internet date-time already includes the colon in the offset, so Z, ±hhmm
+    // and ±hh:mm parse together. Fractional seconds are the extra flag. No zone
+    // stays nil: these APIs send one, and a bare timestamp is not assumed UTC.
     NSISO8601DateFormatOptions zone = NSISO8601DateFormatWithInternetDateTime;
     NSISO8601DateFormatOptions frac = NSISO8601DateFormatWithFractionalSeconds;
-    NSISO8601DateFormatOptions colon = NSISO8601DateFormatWithColonSeparatorInTimeZone;
-    NSISO8601DateFormatOptions sets[] = {
-        zone | frac, zone | frac | colon, zone, zone | colon,
-    };
+    NSISO8601DateFormatOptions sets[] = { zone | frac, zone };
     NSISO8601DateFormatter *f = [NSISO8601DateFormatter new];
     for (NSUInteger i = 0; i < sizeof sets / sizeof sets[0]; i++) {
         f.formatOptions = sets[i];
@@ -332,6 +329,8 @@ static NSTask *launchOllamaWatchdog(NSString *bin, int port) {
     task.arguments = @[ @"-c", kOllamaWatchdog, @"ollama-watchdog", bin ];
     NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
     env[@"OLLAMA_HOST"] = [NSString stringWithFormat:@"127.0.0.1:%d", port];
+    // A server started only to read must not prune a download still in progress.
+    env[@"OLLAMA_NOPRUNE"] = @"1";
     task.environment = env;
     NSFileHandle *devNull = NSFileHandle.fileHandleWithNullDevice;
     task.standardOutput = devNull;

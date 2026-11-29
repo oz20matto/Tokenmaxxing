@@ -883,13 +883,14 @@ static NSAttributedString *paceSentence(TMWindow *w, TMVerdict *v, NSDate *now) 
     NSTimeInterval left = w.resetAt ? windowLeft(w, now) : 0;
     if (w.used >= 100 || !w.resetAt) return resetSentence(w.resetAt, now, left);
     BOOL daily = v.timeLeft >= 86400;
+    double rate = daily ? v.perDay : v.perHour;
     // U+00A0 between the number and the unit ("4,5% al giorno") so the rate stays whole.
     NSString *quota = [[NSString stringWithFormat:TML(daily ? @"%@ a day" : @"%@ an hour"),
-                        TMPct(daily ? v.perDay : v.perHour)]
+                        TMPct(rate)]
                        stringByReplacingOccurrencesOfString:@" " withString:@"\u00A0"];
     BOOL over = v.state == TMStateOver;
     NSMutableAttributedString *m = [NSMutableAttributedString new];
-    addRun(m, TML(over ? @"Stay under " : @"Use about "), sentenceBody());
+    addRun(m, TMPctLead(TML(over ? @"Stay under " : @"Use about "), rate), sentenceBody());
     addRun(m, quota, sentenceValue(nil));
     if (over) {
         addRun(m, @" ", sentenceBody());
@@ -922,16 +923,17 @@ static NSAttributedString *projectionSentence(TMWindow *w, TMVerdict *v, TMState
         addRun(m, @".", sentenceBody());
         return m;
     }
-    NSString *shown = TMPct(fmin(100, v.projected));
+    double shownPct = fmin(100, v.projected);
+    NSString *shown = TMPct(shownPct);
     if (v.waste >= 0.5) {
-        addRun(m, TML(@"At this pace you'll use only "), sentenceBody());
+        addRun(m, TMPctLead(TML(@"At this pace you'll use only "), shownPct), sentenceBody());
         addRun(m, shown, sentenceValue(nil));
-        addRun(m, TML(@" and waste "), sentenceBody());
+        addRun(m, TMPctLead(TML(@" and waste "), v.waste), sentenceBody());
         addRun(m, TMPct(v.waste), sentenceValue(sc));
         addRun(m, @".", sentenceBody());
         return m;
     }
-    addRun(m, TML(@"At this pace you'll use about "), sentenceBody());
+    addRun(m, TMPctLead(TML(@"At this pace you'll use about "), shownPct), sentenceBody());
     addRun(m, shown, sentenceValue(nil));
     addRun(m, @".", sentenceBody());
     return m;
@@ -939,14 +941,14 @@ static NSAttributedString *projectionSentence(TMWindow *w, TMVerdict *v, TMState
 
 static NSAttributedString *nowSentence(TMWindow *w, TMVerdict *v, BOOL known) {
     NSMutableAttributedString *m = [NSMutableAttributedString new];
-    addRun(m, TML(@"You've used "), sentenceBody());
+    addRun(m, TMPctLead(TML(@"You've used "), w.used), sentenceBody());
     addRun(m, TMPct(w.used), sentenceValue(nil));
     if (!known) {
         addRun(m, @".", sentenceBody());
         return m;
     }
     NSString *band = [NSString stringWithFormat:@"%@\u2013%@", TMPct(v.lo), TMPct(v.hi)];
-    addRun(m, TML(@"; by now you should be at about "), sentenceBody());
+    addRun(m, TMPctLead(TML(@"; by now you should be at about "), v.expected), sentenceBody());
     addRun(m, TMPct(v.expected), sentenceValue(nil));
     addRun(m, @" (", sentenceBody());
     addRun(m, band, sentenceValue(nil));
@@ -1652,6 +1654,7 @@ static NSButton *iconButton(NSString *symbol, NSString *tip) {
         return;
     }
     NSDate *now = [NSDate date];
+    _now = now;
     CGFloat before = NSHeight(open.frame);
     open.now = now;
     CGFloat h = [open heightForWidth:TM_PANEL_W - 2 * MARGIN];

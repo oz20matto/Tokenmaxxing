@@ -210,6 +210,30 @@ int main(int argc, char **argv) {
             printf("%s stale when error is set\n", ok ? "OK" : "FAIL");
             if (!ok) return 1;
         }
+        // Italian article in front of the percent the sentences actually show.
+        if (TMItalian()) {
+            NSString *used8 = [TMPctLead(TML(@"You've used "), 8) stringByAppendingString:TMPct(8)];
+            NSString *at80 = [TMPctLead(TML(@"; by now you should be at about "), 80) stringByAppendingString:TMPct(80)];
+            NSString *under15 = [TMPctLead(TML(@"Stay under "), 1.5) stringByAppendingString:TMPct(1.5)];
+            NSString *used18 = [TMPctLead(TML(@"You've used "), 18) stringByAppendingString:TMPct(18)];
+            NSString *about100 = [TMPctLead(TML(@"Use about "), 100) stringByAppendingString:TMPct(100)];
+            NSString *used0 = [TMPctLead(TML(@"You've used "), 0) stringByAppendingString:TMPct(0)];
+            NSString *at0 = [TMPctLead(TML(@"; by now you should be at about "), 0) stringByAppendingString:TMPct(0)];
+            NSString *used04 = [TMPctLead(TML(@"You've used "), 0.4) stringByAppendingString:TMPct(0.4)];
+            NSString *waste82 = [TMPctLead(TML(@" and waste "), 8.2) stringByAppendingString:TMPct(8.2)];
+            BOOL ok = [used8 isEqualToString:@"Hai usato l'8%"]
+                && [at80 isEqualToString:@"; a questo punto dovresti essere intorno all'80%"]
+                && [under15 isEqualToString:@"Non superare l'1,5%"]
+                && [used18 isEqualToString:@"Hai usato il 18%"]
+                && [about100 isEqualToString:@"Usa in media il 100%"]
+                && [used0 isEqualToString:@"Hai usato lo 0%"]
+                && [at0 isEqualToString:@"; a questo punto dovresti essere intorno allo 0%"]
+                && [used04 isEqualToString:@"Hai usato lo 0,4%"]
+                && [waste82 isEqualToString:@" e ne sprecherai l'8,2%"];
+            printf("%s italian percent article: %s | %s | %s | %s\n", ok ? "OK" : "FAIL",
+                   used8.UTF8String, at80.UTF8String, under15.UTF8String, used0.UTF8String);
+            if (!ok) return 1;
+        }
         printf("OK\n");
     }
     return 0;
