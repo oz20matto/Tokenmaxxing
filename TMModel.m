@@ -14,14 +14,13 @@ NSString *TMPct(double v) {
 }
 
 // Italian elides before a vowel sound (1, 8, 11, 80–89, 800–899) and uses
-// "lo"/"allo" before zero ("lo 0%", "allo 0,4%"). The whole number is the one
-// TMPct prints, so "1,5" and "8,2" elide and a value that rounds to 8 does too.
+// "lo"/"allo" before zero ("lo 0%", "allo 0,4%"). The whole number is the
+// integer prefix of the string TMPct prints, before ',' or '.' ("0,4" → 0).
 NSString *TMPctLead(NSString *lead, double pct) {
     if (!lead || !TMItalian() || !isfinite(pct)) return lead;
     BOOL al = [lead hasSuffix:@"al "];
     if (!al && ![lead hasSuffix:@"il "]) return lead;
-    double a = fabs(pct);
-    NSInteger whole = (a < 10 && fabs(a - round(a)) > 0.05) ? (NSInteger)floor(a) : (NSInteger)llround(a);
+    NSInteger whole = [TMPct(pct) integerValue];
     BOOL vowel = whole == 1 || whole == 8 || whole == 11
         || (whole >= 80 && whole <= 89) || (whole >= 800 && whole <= 899);
     NSString *art = vowel ? (al ? @"all'" : @"l'")

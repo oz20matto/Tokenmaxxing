@@ -221,6 +221,11 @@ int main(int argc, char **argv) {
             NSString *at0 = [TMPctLead(TML(@"; by now you should be at about "), 0) stringByAppendingString:TMPct(0)];
             NSString *used04 = [TMPctLead(TML(@"You've used "), 0.4) stringByAppendingString:TMPct(0.4)];
             NSString *waste82 = [TMPctLead(TML(@" and waste "), 8.2) stringByAppendingString:TMPct(8.2)];
+            // 10.5 prints as an integer ("10%"); 8.5 keeps a decimal ("8,5%").
+            // The article follows that printed whole number, not a second rounding.
+            NSString *pct85 = TMPct(8.5);
+            NSString *used105 = [TMPctLead(TML(@"You've used "), 10.5) stringByAppendingString:TMPct(10.5)];
+            NSString *used85 = [TMPctLead(TML(@"You've used "), 8.5) stringByAppendingString:pct85];
             BOOL ok = [used8 isEqualToString:@"Hai usato l'8%"]
                 && [at80 isEqualToString:@"; a questo punto dovresti essere intorno all'80%"]
                 && [under15 isEqualToString:@"Non superare l'1,5%"]
@@ -229,9 +234,13 @@ int main(int argc, char **argv) {
                 && [used0 isEqualToString:@"Hai usato lo 0%"]
                 && [at0 isEqualToString:@"; a questo punto dovresti essere intorno allo 0%"]
                 && [used04 isEqualToString:@"Hai usato lo 0,4%"]
-                && [waste82 isEqualToString:@" e ne sprecherai l'8,2%"];
-            printf("%s italian percent article: %s | %s | %s | %s\n", ok ? "OK" : "FAIL",
-                   used8.UTF8String, at80.UTF8String, under15.UTF8String, used0.UTF8String);
+                && [waste82 isEqualToString:@" e ne sprecherai l'8,2%"]
+                && [used105 isEqualToString:@"Hai usato il 10%"]
+                && [pct85 isEqualToString:@"8,5%"]
+                && [used85 isEqualToString:@"Hai usato l'8,5%"];
+            printf("%s italian percent article: %s | %s | %s | %s | %s | %s\n", ok ? "OK" : "FAIL",
+                   used8.UTF8String, at80.UTF8String, under15.UTF8String, used0.UTF8String,
+                   used105.UTF8String, used85.UTF8String);
             if (!ok) return 1;
         }
         printf("OK\n");
