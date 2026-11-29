@@ -14,18 +14,20 @@
 #import "../TMLocale.h"
 
 static NSArray<TMProvider *> *sample(NSDate *now) {
-    TMProvider *g = [TMProvider new]; g.key = @"grok"; g.name = @"Grok"; g.plan = @"SuperGrok Heavy";
-    g.windows = @[[TMWindow label:@"Week" used:74 reset:[now dateByAddingTimeInterval:9 * 3600] period:7 * 86400 primary:YES]];
-    TMProvider *k = [TMProvider new]; k.key = @"kimi"; k.name = @"Kimi"; k.plan = @"Ultra";
-    k.note = [TML(@"Split: ") stringByAppendingString:@"kimi 7% · code 39%"];
-    k.windows = @[[TMWindow label:@"Month" used:38 reset:[now dateByAddingTimeInterval:13.7 * 86400] period:30 * 86400 primary:YES],
-                  [TMWindow label:@"5 hours" used:0 reset:[now dateByAddingTimeInterval:4 * 3600] period:5 * 3600 primary:NO]];
-    // Ultra is weekly only: no 5-hour window.
-    TMProvider *c = [TMProvider new]; c.key = @"claude"; c.name = @"Claude"; c.plan = @"Ultra";
-    c.windows = @[[TMWindow label:@"Week" used:58 reset:[now dateByAddingTimeInterval:3.5 * 86400] period:7 * 86400 primary:YES]];
-    // Pro is a monthly credit pool: no weekly or session window.
-    TMProvider *o = [TMProvider new]; o.key = @"ollama"; o.name = @"Ollama"; o.plan = @"Pro";
-    o.windows = @[[TMWindow label:@"Month" used:27.5 reset:[now dateByAddingTimeInterval:20 * 86400] period:30 * 86400 primary:YES]];
+    TMProvider *g = [TMProvider new]; g.key = @"grok"; g.name = @"Grok"; g.plan = @"SuperGrok";
+    g.windows = @[[TMWindow label:@"Week" used:20 reset:[now dateByAddingTimeInterval:4 * 86400] period:7 * 86400 primary:YES]];
+    // The Kimi CLI does not show the plan. Month, plus a 5-hour window, and the split note it prints.
+    TMProvider *k = [TMProvider new]; k.key = @"kimi"; k.name = @"Kimi"; k.plan = nil;
+    k.windows = @[[TMWindow label:@"Month" used:55 reset:[now dateByAddingTimeInterval:15 * 86400] period:30 * 86400 primary:YES],
+                  [TMWindow label:@"5 hours" used:40 reset:[now dateByAddingTimeInterval:2 * 3600] period:5 * 3600 primary:NO]];
+    k.note = [TML(@"Split: ") stringByAppendingString:@"kimi 30% · code 25%"];
+    // Week only in this sample: no 5-hour window.
+    TMProvider *c = [TMProvider new]; c.key = @"claude"; c.name = @"Claude"; c.plan = @"Max 5x";
+    c.windows = @[[TMWindow label:@"Week" used:90 reset:[now dateByAddingTimeInterval:2 * 86400] period:7 * 86400 primary:YES]];
+    // Free: a weekly allowance, plus a 5-hour session.
+    TMProvider *o = [TMProvider new]; o.key = @"ollama"; o.name = @"Ollama"; o.plan = @"Free";
+    o.windows = @[[TMWindow label:@"Week" used:30 reset:[now dateByAddingTimeInterval:5 * 86400] period:7 * 86400 primary:YES],
+                  [TMWindow label:@"Session" used:20 reset:[now dateByAddingTimeInterval:3 * 3600] period:5 * 3600 primary:NO]];
     return @[g, k, c, o];
 }
 
@@ -67,12 +69,55 @@ static void writePNG(NSView *v, NSString *path) {
 }
 
 int main(int argc, char **argv) {
+    // Sample shots must not read this Mac's history.json or plans.json: the plan line in the open
+    // card would show real numbers. Run again with an empty home folder for Application Support.
+    BOOL sampleMode = !(argc > 2 && !strcmp(argv[2], "--live"));
+    // A separate marker decides the re-run, so a CFFIXED_USER_HOME already set cannot skip it.
+    if (sampleMode && !getenv("TM_HARNESS_ISOLATED")) {
+        char home[] = "/tmp/tm-harness-XXXXXX";
+        if (!mkdtemp(home)) { perror("mkdtemp"); return 1; }
+        if (setenv("CFFIXED_USER_HOME", home, 1) || setenv("TM_HARNESS_ISOLATED", "1", 1)) { perror("setenv"); return 1; }
+        execvp(argv[0], argv);
+        perror("execvp");
+        return 1;
+    }
     @autoreleasepool {
         [NSApplication sharedApplication];
         TMSetResourceDirectory([NSFileManager.defaultManager.currentDirectoryPath stringByAppendingPathComponent:@"Resources"]);
         NSString *out = argc > 1 ? @(argv[1]) : @".";
         BOOL live = argc > 2 && !strcmp(argv[2], "--live");
-        NSDate *now = [NSDate date];
+        // Sample shots use a fixed made-up day at 10:00 local (Monday 7 January 2030), so the clock
+        // and the reset dates in the details are the same on every run and never the render date.
+        NSDateComponents *fixed = [NSDateComponents new];
+        fixed.year = 2030; fixed.month = 1; fixed.day = 7; fixed.hour = 10;
+        NSDate *now = live ? [NSDate date] : [[NSCalendar currentCalendar] dateFromComponents:fixed];
+        if (!live) {
+            // Sample shots also get a Grok series and four closed periods, written into a fresh
+            // temporary folder (never the user's Application Support, even if isolation changes).
+            NSString *support = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                [NSString stringWithFormat:@"tm-harness-%d", (int)NSProcessInfo.processInfo.processIdentifier]];
+            [NSFileManager.defaultManager removeItemAtPath:support error:nil];
+            [NSFileManager.defaultManager createDirectoryAtPath:support withIntermediateDirectories:YES attributes:nil error:nil];
+            TMSetSupportDirectoryOverride(support);
+            NSDate *reset = [now dateByAddingTimeInterval:4 * 86400];
+            NSTimeInterval period = 7 * 86400;
+            double start = reset.timeIntervalSince1970 - period;
+            double nowT = now.timeIntervalSince1970;
+            double slot[] = {0.04, 0.16, 0.27, 0.39, 0.50, 0.63, 0.75, 0.90};
+            double used[] = {0.0, 2.2, 4.1, 5.4, 9.1, 11.4, 12.6, 17.8};
+            for (int i = 0; i < 8; i++) {
+                TMProvider *g = [TMProvider new];
+                g.key = @"grok";
+                g.fetchedAt = [NSDate dateWithTimeIntervalSince1970:start + (nowT - start) * slot[i]];
+                g.windows = @[[TMWindow label:@"Week" used:used[i] reset:reset period:period primary:YES]];
+                [TMHistory recordProvider:g];
+            }
+            NSDictionary *hist = @{@"grok": @{@"finals": @[
+                @{@"used": @36}, @{@"used": @81}, @{@"used": @48}, @{@"used": @64}
+            ]}};
+            NSData *data = [NSJSONSerialization dataWithJSONObject:hist options:0 error:nil];
+            [data writeToFile:[support stringByAppendingPathComponent:@"history.json"] atomically:YES];
+        }
 
         // TM_LANG=it renders only Italian (useful with --live, which reads once per language).
         NSArray *langs = getenv("TM_LANG") ? @[@(getenv("TM_LANG"))] : @[@"en", @"it"];

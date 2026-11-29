@@ -85,7 +85,7 @@ static BOOL TMDrawingIsDark(void) {
     return TMAppearanceIsDark(NSAppearance.currentDrawingAppearance);
 }
 
-// Simulation --label2 / --label3. Light keeps the system colors.
+// Secondary and tertiary text. Light keeps the system colors.
 // Dark secondary is white at 0.62 (system secondary is about 0.55); tertiary is 0.38.
 static NSColor *TMSecondaryTextColor(void) {
     if (!TMDrawingIsDark()) return NSColor.secondaryLabelColor;
@@ -118,7 +118,7 @@ static NSColor *TMMixOpaque(NSColor *base, CGFloat fraction, NSColor *tint) {
 
 // Base under an opaque dark fill. An ancestor with a real opaque layer wins
 // (the render harness paints one). A vibrant popover has none: #2c2c2e is the
-// simulation's elevated popover gray.
+// elevated popover gray of the design.
 static NSColor *TMPanelBaseColor(NSView *view) {
     for (NSView *v = view.superview; v; v = v.superview) {
         if (!v.wantsLayer || !v.layer.backgroundColor) continue;
@@ -128,7 +128,7 @@ static NSColor *TMPanelBaseColor(NSView *view) {
     return [NSColor colorWithSRGBRed:44.0 / 255.0 green:44.0 / 255.0 blue:46.0 / 255.0 alpha:1];
 }
 
-// Simulation --track: label at 8% in both themes.
+// Bar track: label color at 8% in both themes.
 static NSColor *trackColor(void) {
     return [NSColor.labelColor colorWithAlphaComponent:0.08];
 }
@@ -142,7 +142,7 @@ NSColor *TMStateColor(TMState s) {
     }
 }
 
-#pragma mark - Countdown (simulation dhm)
+#pragma mark - Countdown
 
 // "Weekly" / "Monthly" are the limit kind. Other labels ("5 hours", "Session") keep their own keys.
 static NSString *kindName(NSString *label) {
@@ -151,7 +151,7 @@ static NSString *kindName(NSString *label) {
     return TML(label ?: @"");
 }
 
-// Simulation tag: "5 hours" / "5 hour" collapses to "5h". Any other label keeps its kind name.
+// Window tag: "5 hours" / "5 hour" collapses to "5h". Any other label keeps its kind name.
 static NSString *windowTag(NSString *label) {
     NSString *s = label ?: @"";
     NSUInteger n = s.length, i = 0;
@@ -259,7 +259,7 @@ static NSString *clockString(NSDate *d) {
 // Arc flags are a single '0' or '1' — a general number would swallow the glued "00" in
 // "a7.808 7.808 0 00-1.829-1". Arcs follow the SVG implementation notes: centre from the
 // endpoints, then cubics of at most 90° with k = 4/3·tan(Δ/4).
-// Every logo is drawn even-odd, as the simulation forces fill-rule="evenodd".
+// Every logo is drawn even-odd (fill-rule="evenodd").
 
 static BOOL scanNumber(const char **pp, const char *end, double *out) {
     const char *p = *pp;
@@ -636,7 +636,7 @@ static double lerpStops(double t, const double *stops, const double *vals, int n
     return vals[n - 1];
 }
 
-// CSS gc-flicker / gc-pulse / gc-float. Reduced motion keeps the glyph still.
+// Emoji motion per state: flicker below the band, float inside, pulse above. Reduced motion keeps the glyph still.
 typedef struct { CGFloat scale, alpha, dy; } EmojiMotion;
 
 static EmojiMotion emojiMotion(TMState st) {
@@ -722,7 +722,7 @@ static NSString *barTip(TMWindow *w, TMVerdict *v) {
             TMPct(w.used), TMPct(v.lo), TMPct(v.hi), TMPct(v.expected)];
 }
 
-#pragma mark - Expanded details (simulation moreC)
+#pragma mark - Expanded details
 
 // all-small-caps: kLowerCaseType 37 / kLowerCaseSmallCapsSelector 1 and
 // kUpperCaseType 38 / kUpperCaseSmallCapsSelector 1 (SFNTLayoutTypes.h).
@@ -768,6 +768,10 @@ static NSDictionary *kvNoteAttrs(NSColor *color, CGFloat size) {
 static CGFloat drawKVHead(NSString *text, CGFloat y, BOOL draw) {
     if (draw) drawText(text, kvHeadAttrs(), 0, y, YES);
     return 12;
+}
+
+static NSDictionary *kvKeyAttrs(void) {
+    return attrs(10.5, NSFontWeightRegular, TMSecondaryTextColor(), YES, NSLineBreakByClipping, NSTextAlignmentLeft);
 }
 
 // Defined in TMModel.m. The details box is the only caller.
@@ -997,6 +1001,118 @@ static NSRect drawFoot(NSString *kind, NSString *countdown, NSColor *cdColor, BO
     return tip;
 }
 
+static CGFloat tmTrendX(double t, double start, double span, CGFloat W) {
+    return (CGFloat)((t - start) / span) * W;
+}
+
+static CGFloat tmTrendY(double pct, CGFloat top) {
+    if (!isfinite(pct)) pct = 0;
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    return top + (CGFloat)(1.0 - pct / 100.0) * 56.0;
+}
+
+// Expected band, ideal pace, the read so far, and a mark at now. 56pt tall.
+static void drawTrendChart(NSArray<TMSample *> *points, TMSample *latest, double start, double end, double nowT,
+                           double tol, BOOL nowIn, BOOL stale, TMState st, CGFloat top, CGFloat W) {
+    double span = end - start;
+    if (!(span > 0) || W <= 0) return;
+    double tolC = (isfinite(tol) && tol > 0) ? tol : 0;
+    double marks[4];
+    int nm = 0;
+    double cand[4] = {0, tolC / 100.0, (100.0 - tolC) / 100.0, 1};
+    for (int i = 0; i < 4; i++) {
+        double f = cand[i];
+        if (!isfinite(f)) continue;
+        if (f < 0) f = 0;
+        if (f > 1) f = 1;
+        BOOL dup = NO;
+        for (int j = 0; j < nm; j++) if (fabs(marks[j] - f) < 1e-9) { dup = YES; break; }
+        if (dup) continue;
+        int k = nm;
+        while (k > 0 && marks[k - 1] > f) { marks[k] = marks[k - 1]; k--; }
+        marks[k] = f;
+        nm++;
+    }
+    NSBezierPath *band = [NSBezierPath bezierPath];
+    for (int i = 0; i < nm; i++) {
+        double exp = marks[i] * 100.0;
+        NSPoint p = NSMakePoint(tmTrendX(start + marks[i] * span, start, span, W), tmTrendY(fmin(100, exp + tolC), top));
+        if (i == 0) [band moveToPoint:p]; else [band lineToPoint:p];
+    }
+    for (int i = nm - 1; i >= 0; i--) {
+        double exp = marks[i] * 100.0;
+        [band lineToPoint:NSMakePoint(tmTrendX(start + marks[i] * span, start, span, W), tmTrendY(fmax(0, exp - tolC), top))];
+    }
+    [band closePath];
+    [trackColor() setFill];
+    [band fill];
+
+    NSBezierPath *ideal = [NSBezierPath bezierPath];
+    [ideal moveToPoint:NSMakePoint(tmTrendX(start, start, span, W), tmTrendY(0, top))];
+    [ideal lineToPoint:NSMakePoint(tmTrendX(end, start, span, W), tmTrendY(100, top))];
+    ideal.lineWidth = 1;
+    CGFloat dash[] = {2, 2};
+    [ideal setLineDash:dash count:2 phase:0];
+    [TMTertiaryTextColor() setStroke];
+    [ideal stroke];
+
+    if (nowIn) {
+        NSBezierPath *mark = [NSBezierPath bezierPath];
+        CGFloat nx = tmTrendX(nowT, start, span, W);
+        [mark moveToPoint:NSMakePoint(nx, top)];
+        [mark lineToPoint:NSMakePoint(nx, top + 56)];
+        mark.lineWidth = 1;
+        [[NSColor.labelColor colorWithAlphaComponent:0.15] setStroke];
+        [mark stroke];
+    }
+
+    NSBezierPath *use = [NSBezierPath bezierPath];
+    use.lineWidth = 1.5;
+    use.lineJoinStyle = NSLineJoinStyleRound;
+    use.lineCapStyle = NSLineCapStyleRound;
+    [points enumerateObjectsUsingBlock:^(TMSample *s, NSUInteger idx, BOOL *stop) {
+        (void)stop;
+        NSPoint p = NSMakePoint(tmTrendX(s.at, start, span, W), tmTrendY(s.used, top));
+        if (idx == 0) [use moveToPoint:p]; else [use lineToPoint:p];
+    }];
+    NSColor *ink = stale ? TMSecondaryTextColor() : TMStateColor(st);
+    [ink setStroke];
+    [use stroke];
+    if (latest) {
+        CGFloat nx = tmTrendX(latest.at, start, span, W);
+        CGFloat ny = tmTrendY(latest.used, top);
+        fillRound(NSMakeRect(nx - 2, ny - 2, 4, 4), 2, ink);
+    }
+}
+
+// Up to 8 closing values. Fixed 18pt row so measuring and drawing stay the same height.
+static CGFloat drawPastPeriods(NSArray<NSNumber *> *finals, CGFloat y, CGFloat W, BOOL draw) {
+    if (!finals.count) return 0;
+    NSArray<NSNumber *> *shown = finals.count > 8
+        ? [finals subarrayWithRange:NSMakeRange(finals.count - 8, 8)] : finals;
+    if (!draw) return 18;
+    NSString *label = TML(@"Past periods");
+    NSDictionary *la = kvKeyAttrs();
+    NSString *last = TMPct(shown.lastObject.doubleValue);
+    NSDictionary *va = attrs(10.5, NSFontWeightRegular, TMSecondaryTextColor(), YES, NSLineBreakByClipping, NSTextAlignmentLeft);
+    NSSize ls = textSize(label, la), vs = textSize(last, va);
+    drawText(label, la, 0, y + (18 - ls.height) / 2.0, YES);
+    CGFloat x = ceil(ls.width) + 8;
+    for (NSNumber *n in shown) {
+        double u = n.doubleValue;
+        if (!isfinite(u) || u < 0) u = 0;
+        if (u > 100) u = 100;
+        CGFloat h = 18.0 * u / 100.0;
+        if (h > 0) fillRound(NSMakeRect(x, y + (18.0 - h), 10, h), 1.5, TMSecondaryTextColor());
+        x += 10 + 4;
+    }
+    x = x - 4 + 6;
+    if (x + vs.width > W) x = MAX(0, W - vs.width);
+    drawText(last, va, x, y + (18 - vs.height) / 2.0, YES);
+    return 18;
+}
+
 @interface TMPanelView ()
 - (void)toggleProviderKey:(NSString *)key;
 @end
@@ -1016,7 +1132,9 @@ static NSRect drawFoot(NSString *kind, NSString *countdown, NSColor *cdColor, BO
     NSMutableArray<NSValue *> *_tipRects;
     NSString *_tipSignature;
     NSString *_cachedAdvice;
-    BOOL _cachedAdviceSet;
+    NSArray<TMSample *> *_cachedSamples;
+    NSArray<NSNumber *> *_cachedFinals;
+    BOOL _cachedAdviceSet, _cachedSamplesSet;
 }
 
 - (BOOL)isFlipped { return YES; }
@@ -1075,7 +1193,7 @@ static NSRect drawFoot(NSString *kind, NSString *countdown, NSColor *cdColor, BO
 }
 
 // `viewW` is the view width. Closed cards use the content width. An open card is 16pt wider
-// (8pt bleed each side) so the details box can extend past the bar the way the simulation does.
+// (8pt bleed each side) so the details box can extend past the bar.
 - (CGFloat)layoutWidth:(CGFloat)viewW draw:(BOOL)draw {
     BOOL widen = self.expanded;
     CGFloat W = widen ? viewW - 16.0 : viewW;
@@ -1262,6 +1380,28 @@ static NSRect drawFoot(NSString *kind, NSString *countdown, NSColor *cdColor, BO
     return ceil(y);
 }
 
+// x of a % drawn past the fill. Base is the end of the fill + 7. The text rect,
+// outset by 3pt, that hits the expected band or the tick moves to the right of
+// both. If that x no longer fits in the bar, the base x stays.
+static CGFloat percentOutsideX(CGFloat baseX, CGFloat textW, CGFloat textH,
+                               CGFloat barY, CGFloat W,
+                               BOOL known, double lo, double hi, double expected) {
+    if (!known) return baseX;
+    NSRect track = NSMakeRect(0, barY + 3, W, 20);
+    CGFloat top = NSMinY(track) + (20.0 - textH) / 2.0;
+    NSRect label = NSMakeRect(baseX - 3, top - 3, textW + 6, textH + 6);
+    CGFloat cx = W * fmin(99.5, fmax(0.5, expected)) / 100.0;
+    NSRect tick = NSMakeRect(cx - 2, barY, 4, 26);
+    BOOL bandOn = hi > lo;
+    NSRect band = bandOn ? NSMakeRect(W * lo / 100.0, NSMinY(track) + 2, W * (hi - lo) / 100.0, 16) : NSZeroRect;
+    if (!NSIntersectsRect(label, tick) && !(bandOn && NSIntersectsRect(label, band))) return baseX;
+    CGFloat clear = NSMaxX(tick);
+    if (bandOn) clear = MAX(clear, NSMaxX(band));
+    CGFloat moved = clear + 6;
+    if (moved + textW > W - 4) return baseX;
+    return moved;
+}
+
 // Dark Aqua bar. Light drawing, including the tick above the fill and the solid % chip, stays in drawMainBar.
 // Order: track, band, tick, opaque fill and its inner edge, then the %. The fill is an opaque mix
 // so it covers the band and the part of the tick inside the bar; the pill caps stay visible.
@@ -1332,7 +1472,9 @@ static NSRect drawFoot(NSString *kind, NSString *countdown, NSColor *cdColor, BO
         NSColor *ink = known ? sc : TMSecondaryTextColor();
         NSDictionary *outA = attrs(12, NSFontWeightBold, ink, YES, NSLineBreakByClipping, NSTextAlignmentLeft);
         NSSize psz = textSize(pct, outA);
-        drawText(pct, outA, W * used / 100.0 + 7, NSMinY(track) + (20 - psz.height) / 2.0, YES);
+        CGFloat x = percentOutsideX(W * used / 100.0 + 7, psz.width, psz.height, barY, W,
+                                    known, v.lo, v.hi, v.expected);
+        drawText(pct, outA, x, NSMinY(track) + (20 - psz.height) / 2.0, YES);
     }
 }
 
@@ -1384,7 +1526,9 @@ static NSRect drawFoot(NSString *kind, NSString *countdown, NSColor *cdColor, BO
     } else {
         NSColor *ink = st == TMStateUnknown ? NSColor.secondaryLabelColor : sc;
         NSDictionary *outA = attrs(12, NSFontWeightBold, ink, YES, NSLineBreakByClipping, NSTextAlignmentLeft);
-        drawText(pct, outA, W * used / 100.0 + 7, NSMinY(track) + (20 - psz.height) / 2.0, YES);
+        CGFloat x = percentOutsideX(W * used / 100.0 + 7, psz.width, psz.height, barY, W,
+                                    st != TMStateUnknown, v.lo, v.hi, v.expected);
+        drawText(pct, outA, x, NSMinY(track) + (20 - psz.height) / 2.0, YES);
     }
 }
 
@@ -1444,6 +1588,21 @@ static NSRect drawFoot(NSString *kind, NSString *countdown, NSColor *cdColor, BO
     return _cachedAdvice;
 }
 
+// Samples and closed periods are read once per card. A refresh builds a new card.
+- (void)ensureTrendCacheFor:(TMProvider *)p window:(TMWindow *)w {
+    if (_cachedSamplesSet) return;
+    _cachedSamplesSet = YES;
+    _cachedSamples = @[];
+    _cachedFinals = @[];
+    if (!p.key.length) return;
+    if (w.resetAt && w.period > 0)
+        _cachedSamples = [TMSamples samplesForKey:p.key reset:w.resetAt period:w.period] ?: @[];
+    _cachedFinals = [TMHistory finalsForKey:p.key] ?: @[];
+}
+
+// Inner rows of the details box, in content coordinates. Returns the content height (no padding).
+// Kimi's 5-hour window is the ring in the foot row. The details do not add a second note for it.
+
 // Sentences inside the details box. Returns the content height (no padding).
 // Kimi's 5-hour window stays the ring in the foot row. The provider note, if any, is last.
 - (CGFloat)layoutDetailsContentAtY:(CGFloat)y width:(CGFloat)W provider:(TMProvider *)p
@@ -1471,6 +1630,47 @@ static NSRect drawFoot(NSString *kind, NSString *countdown, NSColor *cdColor, BO
     } else {
         NSTimeInterval left = w.resetAt ? windowLeft(w, now) : 0;
         y += drawAttr(resetSentence(w.resetAt, now, left), y, W, draw);
+    }
+
+    y += 8;
+    y += drawKVHead([TML(@"Trend") uppercaseStringWithLocale:loc], y, draw);
+    y += 3;
+    [self ensureTrendCacheFor:p window:w];
+    double endT = w.resetAt.timeIntervalSince1970;
+    double startT = endT - w.period;
+    double nowT = now.timeIntervalSince1970;
+    BOOL windowOK = w.resetAt && w.period > 0 && isfinite(startT) && isfinite(endT) && endT > startT;
+    BOOL nowIn = windowOK && nowT >= startT && nowT <= endT && isfinite(w.used);
+    NSMutableArray<TMSample *> *points = [NSMutableArray array];
+    TMSample *cur = nil;
+    if (windowOK) {
+        // The latest read sits at its own time: with stale data that is not now.
+        double readT = p.fetchedAt ? fmin(nowT, fmax(startT, p.fetchedAt.timeIntervalSince1970)) : nowT;
+        // The CSV already holds this read (written before the card is built): `cur` stands for it.
+        for (TMSample *s in _cachedSamples)
+            if (s.at >= startT && s.at <= endT && !(nowIn && fabs(s.at - readT) < 1)) [points addObject:s];
+        if (nowIn) {
+            cur = [TMSample new];
+            cur.at = readT;
+            cur.used = w.used;
+            NSUInteger i = 0;
+            while (i < points.count && points[i].at <= readT) i++;
+            [points insertObject:cur atIndex:i];
+        }
+    }
+    if (!windowOK) {
+        y += drawWrapped(TML(@"No chart without a reset time"),
+                         kvNoteAttrs(TMSecondaryTextColor(), 10.5), 0, y, W, draw);
+    } else if (points.count < 2) {
+        y += drawWrapped(TML(@"The chart fills in with the next reads"),
+                         kvNoteAttrs(TMSecondaryTextColor(), 10.5), 0, y, W, draw);
+    } else {
+        if (draw) drawTrendChart(points, cur, startT, endT, nowT, self.tolerance, nowIn, stale, st, y, W);
+        y += 56;
+    }
+    if (_cachedFinals.count) {
+        y += 4;
+        y += drawPastPeriods(_cachedFinals, y, W, draw);
     }
 
     y += 7;

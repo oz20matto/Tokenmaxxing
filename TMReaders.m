@@ -349,14 +349,14 @@ static void stopOllamaTask(NSTask *task) {
     if (!task) return;
     // terminate raises when the task has already exited.
     @try { [task terminate]; } @catch (NSException *ex) { (void)ex; }
-    NSDate *killAfter = [NSDate dateWithTimeIntervalSinceNow:4];
+    NSDate *killAfter = [NSDate dateWithTimeIntervalSinceNow:6];
     while (task.isRunning) {
         NSTimeInterval left = [killAfter timeIntervalSinceNow];
         if (left <= 0) break;
         usleep((useconds_t)((left < 0.1 ? left : 0.1) * 1000000.0));
     }
-    // The shell kills the server itself (TERM, up to ~2 s, then SIGKILL).
-    // SIGKILL the shell only after 4 s, so that escalation can finish.
+    // The shell kills the server itself (TERM, up to ~3.2 s, then SIGKILL).
+    // SIGKILL the shell only after 6 s, so a busy Mac can finish that escalation.
     if (task.isRunning && task.processIdentifier > 0) kill(task.processIdentifier, SIGKILL);
     [task waitUntilExit];
 }

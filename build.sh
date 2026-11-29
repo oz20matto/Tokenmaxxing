@@ -37,7 +37,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 PLIST
 
 # -mmacosx-version-min matches LSMinimumSystemVersion (13.0: SMAppService).
-clang "${FLAGS[@]}" -framework Cocoa -framework Security -framework LocalAuthentication -framework ServiceManagement -framework CoreText \
+clang "${FLAGS[@]}" -framework Cocoa -framework Security -framework LocalAuthentication -framework ServiceManagement -framework UserNotifications -framework CoreText \
   -o "$MACOS/Tokenmaxxing" "${SRC[@]}"
 rsync -a --delete Resources/ "$RES/"
 

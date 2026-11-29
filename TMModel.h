@@ -61,6 +61,10 @@ typedef NS_ENUM(NSInteger, TMState) {
 + (NSString *)supportDirectory;                       // ~/Library/Application Support/Tokenmaxxing
 @end
 
+// When set, +supportDirectory returns this folder instead of Application Support.
+// nil clears it. Tests and the harness set a temporary folder; the app never calls this.
+void TMSetSupportDirectoryOverride(NSString *path);
+
 // Minimal history: the final value of every completed period, to judge the plan over several weeks.
 @interface TMHistory : NSObject
 + (void)recordProvider:(TMProvider *)p;
@@ -68,6 +72,38 @@ typedef NS_ENUM(NSInteger, TMState) {
 + (BOOL)sampleAt:(double)at closesPeriodEndingAt:(double)reset period:(double)period;
 + (NSArray<NSNumber *> *)finalsForKey:(NSString *)key;   // last completed periods, final %
 + (double)estimateForProvider:(TMProvider *)p verdict:(TMVerdict *)v; // NAN if not enough data
+@end
+
+// One usage sample from a successful read.
+@interface TMSample : NSObject
+@property (assign) double at, used;   // epoch seconds, 0–100
+@property (assign) double reset;      // the reset the read reported, epoch seconds
+@property (assign) double period;     // the window length the read reported, seconds
+@end
+
+// Append-only monthly CSV (samples-YYYY-MM.csv) in the support directory.
+@interface TMSamples : NSObject
++ (void)recordProvider:(TMProvider *)p;   // called from TMHistory recordProvider:
+// Samples with `at` in [reset - period, reset], and a reported reset and window length within a
+// quarter period of `reset` and `period` (a previous period, or another window of the same
+// service, never leaks in), sorted by `at`.
+// At most 400; a longer series keeps the first and the last.
++ (NSArray<TMSample *> *)samplesForKey:(NSString *)key reset:(NSDate *)reset period:(NSTimeInterval)period;
+// nil when the row is malformed or its key does not match.
++ (TMSample *)parseLine:(NSString *)line key:(NSString *)key;
+@end
+
+// Which alerts to send now for one provider. `record` is the stored entry for this key
+// (nil = nothing sent yet); on return *outRecord is the entry to store (may equal record).
+// Returns @[] / @[@"over"] / @[@"strong"].
+@interface TMAlerts : NSObject
++ (NSArray<NSString *> *)alertsForProvider:(TMProvider *)p verdict:(TMVerdict *)v now:(NSDate *)now
+                                    record:(NSDictionary *)record newRecord:(NSDictionary **)outRecord;
+// Reads "alerts.sent" from `defaults`, decides for every provider and writes the updated record
+// back before returning, so a denied or failed delivery is never retried. Returns key → kinds.
++ (NSDictionary<NSString *, NSArray<NSString *> *> *)alertsForProviders:(NSArray<TMProvider *> *)ps
+                                                             tolerance:(double)tol now:(NSDate *)now
+                                                              defaults:(NSUserDefaults *)defaults;
 @end
 
 // Formatting in the current UI language.

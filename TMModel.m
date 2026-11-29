@@ -1,6 +1,11 @@
 #import "TMModel.h"
 #import "TMLocale.h"
 #include <math.h>
+#include <string.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <errno.h>
+#include <sys/stat.h>
 
 #pragma mark - Formatting
 
@@ -272,9 +277,18 @@ static const NSTimeInterval kTMStaleAfter = 2 * 3600;
 
 @implementation TMPlanAdvisor
 
+static NSString *gSupportOverride;
+
+void TMSetSupportDirectoryOverride(NSString *path) {
+    gSupportOverride = [path copy];
+}
+
 + (NSString *)supportDirectory {
-    NSString *base = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
-    NSString *dir = [base stringByAppendingPathComponent:@"Tokenmaxxing"];
+    NSString *dir = gSupportOverride;
+    if (!dir) {
+        NSString *base = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
+        dir = [base stringByAppendingPathComponent:@"Tokenmaxxing"];
+    }
     [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
     return dir;
 }
@@ -451,6 +465,7 @@ static NSMutableDictionary *loadHistory(void) {
         h[p.key] = e;
         NSData *out = [NSJSONSerialization dataWithJSONObject:h options:NSJSONWritingPrettyPrinted error:nil];
         [out writeToFile:historyPath() atomically:YES];
+        [TMSamples recordProvider:p];
     }
 }
 
@@ -479,6 +494,288 @@ static NSMutableDictionary *loadHistory(void) {
     // so being in the upper part of the band does not trigger an upgrade on its own.
     if (projOk) return v.projected * 0.9;
     return NAN;
+}
+
+@end
+
+#pragma mark - Samples
+
+@implementation TMSample
+@end
+
+// samples-YYYY-MM.csv — exactly that shape, digits only, month 01–12.
+static BOOL parseSampleFileName(NSString *name, int *year, int *month) {
+    const char *s = name.UTF8String;
+    if (!s || strlen(s) != 19) return NO;
+    if (strncmp(s, "samples-", 8) != 0 || s[12] != '-' || s[15] != '.' || strcmp(s + 16, "csv") != 0)
+        return NO;
+    for (int i = 8; i <= 11; i++) if (s[i] < '0' || s[i] > '9') return NO;
+    for (int i = 13; i <= 14; i++) if (s[i] < '0' || s[i] > '9') return NO;
+    int y = (s[8] - '0') * 1000 + (s[9] - '0') * 100 + (s[10] - '0') * 10 + (s[11] - '0');
+    int m = (s[13] - '0') * 10 + (s[14] - '0');
+    if (m < 1 || m > 12) return NO;
+    *year = y;
+    *month = m;
+    return YES;
+}
+
+static NSCalendar *utcCal(void) {
+    NSCalendar *cal = [NSCalendar calendarWithIdentifier:NSCalendarIdentifierGregorian];
+    cal.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0];
+    return cal;
+}
+
+static BOOL sampleKeyOK(NSString *key) {
+    if (!key.length) return NO;
+    for (NSUInteger i = 0; i < key.length; i++) {
+        unichar c = [key characterAtIndex:i];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) return NO;
+    }
+    return YES;
+}
+
+static NSString *trimField(NSString *s) {
+    return [s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
+}
+
+static NSLocale *posixLocale(void) {
+    static NSLocale *loc;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ loc = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"]; });
+    return loc;
+}
+
+// Rejects NaN, inf, and trailing junk. Always '.' — never the user's decimal comma. Does not clamp.
+static BOOL parseFiniteNumber(NSString *s, double *out) {
+    if (!s.length) return NO;
+    NSScanner *sc = [NSScanner scannerWithString:s];
+    sc.locale = posixLocale();
+    double v = 0;
+    if (![sc scanDouble:&v] || !sc.atEnd || !isfinite(v)) return NO;
+    *out = v;
+    return YES;
+}
+
+static NSString *sampleFilePath(NSDate *at) {
+    NSDateComponents *c = [utcCal() components:NSCalendarUnitYear | NSCalendarUnitMonth fromDate:at];
+    NSString *name = [NSString stringWithFormat:@"samples-%04d-%02d.csv", (int)c.year, (int)c.month];
+    return [[TMPlanAdvisor supportDirectory] stringByAppendingPathComponent:name];
+}
+
+// One write(2) on an O_APPEND descriptor: the kernel places the whole row at the end,
+// so two app instances writing at once never overwrite each other's rows. If an earlier write
+// was cut short (disk full), the file does not end in a newline: start on a new line, so the
+// cut row stays alone and this one is still readable. A blank line in between is skipped on read.
+static BOOL appendUTF8(NSString *path, NSString *line) {
+    NSData *row = [line dataUsingEncoding:NSUTF8StringEncoding];
+    if (!row.length) return NO;
+    int fd = open(path.fileSystemRepresentation, O_RDWR | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
+    if (fd < 0) return NO;
+    NSData *data = row;
+    struct stat st;
+    char last = '\n';
+    if (fstat(fd, &st) == 0 && st.st_size > 0 && pread(fd, &last, 1, st.st_size - 1) == 1 && last != '\n') {
+        NSMutableData *healed = [NSMutableData dataWithBytes:"\n" length:1];
+        [healed appendData:row];
+        data = healed;
+    }
+    ssize_t n;
+    do { n = write(fd, data.bytes, data.length); } while (n < 0 && errno == EINTR);
+    close(fd);
+    return n == (ssize_t)data.length;
+}
+
+// Keep the current UTC month and the two before it. Anything older, and only
+// names that are exactly samples-YYYY-MM.csv, is removed.
+static void pruneOldSampleFiles(void) {
+    NSString *dir = [TMPlanAdvisor supportDirectory];
+    NSDateComponents *c = [utcCal() components:NSCalendarUnitYear | NSCalendarUnitMonth fromDate:[NSDate date]];
+    int current = (int)c.year * 12 + (int)c.month;
+    for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil]) {
+        int y = 0, m = 0;
+        if (![name isKindOfClass:NSString.class] || !parseSampleFileName(name, &y, &m)) continue;
+        if (y * 12 + m >= current - 2) continue;
+        NSString *path = [dir stringByAppendingPathComponent:name];
+        BOOL isDir = NO;
+        if ([NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&isDir] && !isDir)
+            [NSFileManager.defaultManager removeItemAtPath:path error:nil];
+    }
+}
+
+static NSArray<NSString *> *samplePathsOverlapping(double start, double end) {
+    if (!(end >= start)) return @[];
+    NSCalendar *cal = utcCal();
+    NSDateComponents *step = [NSDateComponents new];
+    step.month = 1;
+    NSDateComponents *sc = [cal components:NSCalendarUnitYear | NSCalendarUnitMonth
+                                   fromDate:[NSDate dateWithTimeIntervalSince1970:start]];
+    sc.day = 1;
+    NSDate *cursor = [cal dateFromComponents:sc];
+    NSDateComponents *ec = [cal components:NSCalendarUnitYear | NSCalendarUnitMonth
+                                   fromDate:[NSDate dateWithTimeIntervalSince1970:end]];
+    int last = (int)ec.year * 12 + (int)ec.month;
+    NSString *dir = [TMPlanAdvisor supportDirectory];
+    NSMutableArray<NSString *> *paths = [NSMutableArray array];
+    NSDate *prev = nil;
+    while (cursor) {
+        if (prev && [cursor compare:prev] != NSOrderedDescending) break;
+        NSDateComponents *c = [cal components:NSCalendarUnitYear | NSCalendarUnitMonth fromDate:cursor];
+        int idx = (int)c.year * 12 + (int)c.month;
+        NSString *name = [NSString stringWithFormat:@"samples-%04d-%02d.csv", (int)c.year, (int)c.month];
+        NSString *path = [dir stringByAppendingPathComponent:name];
+        if ([NSFileManager.defaultManager fileExistsAtPath:path]) [paths addObject:path];
+        if (idx >= last) break;
+        prev = cursor;
+        cursor = [cal dateByAddingComponents:step toDate:cursor options:0];
+    }
+    return paths;
+}
+
+static NSArray<TMSample *> *capSamples(NSArray<TMSample *> *sorted) {
+    NSUInteger n = sorted.count;
+    if (n <= 400) return sorted;
+    NSMutableArray<TMSample *> *out = [NSMutableArray arrayWithCapacity:400];
+    double span = (double)(n - 1);
+    for (NSUInteger i = 0; i < 400; i++) {
+        NSUInteger idx = (NSUInteger)llround(span * (double)i / 399.0);
+        if (idx >= n) idx = n - 1;
+        [out addObject:sorted[idx]];
+    }
+    return out;
+}
+
+@implementation TMSamples
+
++ (void)recordProvider:(TMProvider *)p {
+    if (!p || p.error) return;
+    TMWindow *w = p.primaryWindow;
+    if (!w.resetAt || !(w.period > 0) || !sampleKeyOK(p.key) || !isfinite(w.used)) return;
+    NSDate *at = p.fetchedAt ?: [NSDate date];
+    double ats = at.timeIntervalSince1970, reset = w.resetAt.timeIntervalSince1970;
+    if (!isfinite(ats) || !isfinite(reset)) return;
+    // stringWithFormat %f is not locale-aware, so the separator stays a dot.
+    NSString *line = [NSString stringWithFormat:@"%.0f,%@,%.2f,%.0f,%.0f\n", ats, p.key, w.used, reset, w.period];
+    @synchronized (self) {
+        if (!appendUTF8(sampleFilePath(at), line)) return;
+        pruneOldSampleFiles();
+    }
+}
+
++ (TMSample *)parseLine:(NSString *)line key:(NSString *)key {
+    if (![line isKindOfClass:NSString.class] || ![key isKindOfClass:NSString.class] || !key.length) return nil;
+    NSArray<NSString *> *parts = [trimField(line) componentsSeparatedByString:@","];
+    if (parts.count != 5 || ![trimField(parts[1]) isEqualToString:key]) return nil;
+    double at = 0, used = 0, reset = 0, period = 0;
+    if (!parseFiniteNumber(trimField(parts[0]), &at) || !parseFiniteNumber(trimField(parts[2]), &used) ||
+        !parseFiniteNumber(trimField(parts[3]), &reset) || !parseFiniteNumber(trimField(parts[4]), &period))
+        return nil;
+    if (used < 0 || used > 100) return nil;
+    TMSample *s = [TMSample new];
+    s.at = at;
+    s.used = used;
+    s.reset = reset;
+    s.period = period;
+    return s;
+}
+
++ (NSArray<TMSample *> *)samplesForKey:(NSString *)key reset:(NSDate *)reset period:(NSTimeInterval)period {
+    if (!key.length || !reset || !(period > 0)) return @[];
+    double end = reset.timeIntervalSince1970, start = end - period;
+    if (!isfinite(start) || !isfinite(end)) return @[];
+    @synchronized (self) {
+        NSMutableArray<TMSample *> *all = [NSMutableArray array];
+        // Rows of the other services are skipped on the bytes, before building a string.
+        NSData *needle = [[NSString stringWithFormat:@",%@,", key] dataUsingEncoding:NSUTF8StringEncoding];
+        for (NSString *path in samplePathsOverlapping(start, end)) {
+            // Row by row: one damaged row (not UTF-8) must not hide the rest of the month.
+            NSData *data = [NSData dataWithContentsOfFile:path];
+            const char *bytes = data.bytes;
+            NSUInteger len = data.length, from = 0;
+            while (from < len) {
+                const char *nl = memchr(bytes + from, '\n', len - from);
+                NSUInteger to = nl ? (NSUInteger)(nl - bytes) : len;
+                NSUInteger rowStart = from;
+                from = to + 1;
+                if (!needle.length || !memmem(bytes + rowStart, to - rowStart, needle.bytes, needle.length)) continue;
+                NSString *row = [[NSString alloc] initWithBytes:bytes + rowStart length:to - rowStart encoding:NSUTF8StringEncoding];
+                TMSample *s = row ? [self parseLine:row key:key] : nil;
+                if (s && s.at >= start && s.at <= end && fabs(s.reset - end) <= period * 0.25 &&
+                    fabs(s.period - period) <= period * 0.25) [all addObject:s];
+            }
+        }
+        NSArray<TMSample *> *sorted = [all sortedArrayUsingComparator:^NSComparisonResult(TMSample *a, TMSample *b) {
+            if (a.at < b.at) return NSOrderedAscending;
+            if (a.at > b.at) return NSOrderedDescending;
+            return NSOrderedSame;
+        }];
+        return capSamples(sorted);
+    }
+}
+
+@end
+
+#pragma mark - Alerts
+
+@implementation TMAlerts
+
+// `over` is the primary window in TMStateOver. `strong` is v.strong. One notice per kind per period.
++ (NSArray<NSString *> *)alertsForProvider:(TMProvider *)p verdict:(TMVerdict *)v now:(NSDate *)now
+                                    record:(NSDictionary *)record newRecord:(NSDictionary **)outRecord {
+    if (outRecord) *outRecord = record;
+    if (![record isKindOfClass:NSDictionary.class]) record = nil;
+    if (!p || [p isStaleAt:now]) return @[];
+    TMWindow *w = p.primaryWindow;
+    if (!w || !w.resetAt || !(w.period > 0)) return @[];
+    double reset = w.resetAt.timeIntervalSince1970, period = w.period;
+    if (!isfinite(reset)) return @[];
+
+    // Same quarter-period tolerance as +[TMSamples samplesForKey:reset:period:].
+    NSNumber *savedReset = [record[@"reset"] isKindOfClass:NSNumber.class] ? record[@"reset"] : nil;
+    NSNumber *savedPeriod = [record[@"period"] isKindOfClass:NSNumber.class] ? record[@"period"] : nil;
+    BOOL same = NO;
+    if (savedReset && savedPeriod && isfinite(savedReset.doubleValue) && isfinite(savedPeriod.doubleValue)) {
+        double tol = period * 0.25;
+        same = fabs(savedReset.doubleValue - reset) <= tol && fabs(savedPeriod.doubleValue - period) <= tol;
+    }
+    id o = record[@"over"], st = record[@"strong"];   // a hand-edited value of another type is "not sent"
+    BOOL sentOver = [o isKindOfClass:NSNumber.class] && [o boolValue];
+    BOOL sentStrong = [st isKindOfClass:NSNumber.class] && [st boolValue];
+    if (!same) { sentOver = NO; sentStrong = NO; }   // a new period clears the kinds already sent
+
+    NSString *kind = nil;
+    if (v && v.state == TMStateOver && !sentOver) kind = @"over";
+    else if (v && v.strong && !sentStrong) kind = @"strong";
+    if (!kind && (same || !record)) return @[];
+
+    NSMutableDictionary *next = [NSMutableDictionary dictionary];
+    next[@"reset"] = same ? savedReset : @(reset);
+    next[@"period"] = same ? savedPeriod : @(period);
+    next[@"over"] = @(sentOver || [kind isEqualToString:@"over"]);
+    next[@"strong"] = @(sentStrong || [kind isEqualToString:@"strong"]);
+    if (outRecord) *outRecord = [next copy];
+    return kind ? @[kind] : @[];
+}
+
++ (NSDictionary<NSString *, NSArray<NSString *> *> *)alertsForProviders:(NSArray<TMProvider *> *)ps
+                                                             tolerance:(double)tol now:(NSDate *)now
+                                                              defaults:(NSUserDefaults *)d {
+    NSDictionary *sent = [d dictionaryForKey:@"alerts.sent"] ?: @{};
+    NSMutableDictionary *next = [sent mutableCopy];
+    NSMutableDictionary *out = [NSMutableDictionary dictionary];
+    BOOL changed = NO;
+    for (TMProvider *p in ps) {
+        if (!p.key.length) continue;
+        TMWindow *w = p.primaryWindow;
+        TMVerdict *v = w ? [TMVerdict verdictFor:w now:now tolerance:tol] : nil;
+        id raw = sent[p.key];
+        NSDictionary *rec = [raw isKindOfClass:NSDictionary.class] ? raw : nil;
+        NSDictionary *fresh = nil;
+        NSArray *kinds = [self alertsForProvider:p verdict:v now:now record:rec newRecord:&fresh];
+        if (fresh && fresh != rec) { next[p.key] = fresh; changed = YES; }
+        if (kinds.count) out[p.key] = kinds;
+    }
+    if (changed) [d setObject:next forKey:@"alerts.sent"];
+    return out;
 }
 
 @end

@@ -2,10 +2,7 @@
 
 " (estimate)" = " (stima)";
 " (plans.json ignored: invalid)" = " (plans.json ignorato: non valido)";
-" · slow down" = " · rallenta";
-" · used up" = " · finita";
 "%@ %@" = "%@ %@";
-"%@ %@ · expected %@ (%@–%@) · resets %@" = "%@ %@ · atteso %@ (%@–%@) · riparte %@";
 "%@ early · Target: ~%@/day" = "%@ prima del reset · Obiettivo: ~%@/giorno";
 "%@ early · Target: ~%@/hour" = "%@ prima del reset · Obiettivo: ~%@/ora";
 "%@ left · resets %@" = "resta %@ · riparte %@";
@@ -15,7 +12,6 @@
 "%@ runs out early · already the top plan" = "%@ finisce prima · è già il piano più alto";
 "%@ runs out early · consider %@ (+$%.0f/mo)" = "%@ finisce prima · valuta %@ (+%.0f $/mese)";
 "%@%@ at %@" = "%@%@ alle %@";
-"%@: %@ · resets %@%@" = "%@: %@ · riparte %@%@";
 "%@: too early to judge the plan" = "%@: troppo presto per giudicare il piano";
 "%@: ~%@ predicted (plan prices unknown)" = "%@: ~%@ previsto (prezzi dei piani non noti)";
 "%ld d %ld h" = "%ld g %ld h";
@@ -39,7 +35,6 @@
 "Keychain access denied: allow Tokenmaxxing to read \"Claude Code-credentials\"" = "Accesso al portachiavi negato: consenti a Tokenmaxxing di leggere «Claude Code-credentials»";
 "Kimi Code plan" = "Piano Kimi Code";
 "Language" = "Lingua";
-"Last read %@" = "Ultima lettura %@";
 "Limit reached · resets %@" = "Limite raggiunto · riparte %@";
 "Month" = "Mese";
 "No Claude Code login: run `claude` in Terminal and use /login" = "Login di Claude Code assente: apri `claude` nel Terminale e fai /login";
@@ -70,10 +65,9 @@
 "Split: " = "Ripartizione: ";
 "Subscriptions shown" = "Abbonamenti mostrati";
 "System" = "Sistema";
-"The Kimi CLI does not show the plan: type its name as shown on the website (e.g. Allegretto). For upgrade or downgrade advice, add prices and capacities to plans.json." = "La CLI di Kimi non mostra il piano: scrivi il nome come appare sul sito (es. Allegretto). Per il consiglio di upgrade o downgrade aggiungi prezzi e capacità in plans.json.";
+"The Kimi CLI does not show the plan: type its name as shown on the Kimi website. For upgrade or downgrade advice, add prices and capacities to plans.json." = "La CLI di Kimi non mostra il piano: scrivi il nome come appare sul sito di Kimi. Per il consiglio di upgrade o downgrade aggiungi prezzi e capacità in plans.json.";
 "Unrecognized Claude limits response" = "Risposta dei limiti di Claude non riconosciuta";
 "Unrecognized Ollama response" = "Risposta di Ollama non riconosciuta";
-"Updated at %@ · band ±%.0f points" = "Aggiornato alle %@ · fascia ±%.0f punti";
 "Use ~%@/day %@" = "Usa ~%@/giorno %@";
 "Use ~%@/hour %@" = "Usa ~%@/ora %@";
 "Week" = "Settimana";
@@ -92,7 +86,7 @@
 "± %@ points" = "± %@ punti";
 "⚠︎ %@ (data from the last successful read)" = "⚠︎ %@ (dati dell'ultima lettura riuscita)";
 
-/* Proposta C — closed card, countdown, menu bar */
+/* Closed card, countdown, menu bar */
 "%@ a day" = "%@ al giorno";
 "%@ an hour" = "%@ all'ora";
 "%ldd" = "%ldg";
@@ -118,11 +112,22 @@
 "Weekly" = "Settimanale";
 "stale data" = "dati vecchi";
 
-/* Proposta C — expanded details */
+/* Expanded details */
 "Now" = "Adesso";
 "Until reset" = "Da qui al reset";
+"Trend" = "Andamento";
+"The chart fills in with the next reads" = "Il grafico si riempie con le prossime letture";
+"Past periods" = "Periodi passati";
+"No chart without a reset time" = "Niente grafico senza l'orario di reset";
 "too early to tell" = "presto per dirlo";
 "at" = "alle";
+
+/* Notifications */
+"Notifications" = "Notifiche";
+"%@ · Overmaxing" = "%@ · Overmaxing";
+"%@ · push hard" = "%@ · spingi forte";
+
+/* Proposta C — expanded details */
 "%lds" = "%lds";
 "You've used " = "Hai usato il ";
 "; by now you should be at about " = "; a questo punto dovresti essere intorno al ";

@@ -4,11 +4,13 @@
 #import "TMViews.h"
 #import "TMLocale.h"
 #import <ServiceManagement/ServiceManagement.h>
+#import <UserNotifications/UserNotifications.h>
 
-static NSString *const kIntervalKey   = @"intervalMinutes";
-static NSString *const kTolKey        = @"tolerance";
-static NSString *const kLoginAskedKey = @"loginItemConfigured";
-static NSString *const kLanguageKey   = @"language";   // "", "en" or "it"
+static NSString *const kIntervalKey       = @"intervalMinutes";
+static NSString *const kTolKey            = @"tolerance";
+static NSString *const kLoginAskedKey     = @"loginItemConfigured";
+static NSString *const kLanguageKey       = @"language";   // "", "en" or "it"
+static NSString *const kNotificationsKey  = @"notifications";
 
 // Fixed order in the panel and in the menu bar.
 static NSArray<NSString *> *allKeys(void) { return @[@"grok", @"kimi", @"claude", @"ollama"]; }
@@ -17,7 +19,7 @@ static NSString *nameForKey(NSString *k) {
 }
 static NSString *enabledKey(NSString *k) { return [@"enabled." stringByAppendingString:k]; }
 
-@interface TMAppDelegate () <NSPopoverDelegate>
+@interface TMAppDelegate () <NSPopoverDelegate, UNUserNotificationCenterDelegate>
 @property (strong) NSStatusItem *item;
 @property (strong) NSPopover *popover;
 @property (strong) TMPanelView *panel;
@@ -33,11 +35,14 @@ static NSString *enabledKey(NSString *k) { return [@"enabled." stringByAppending
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
     [d registerDefaults:@{ kIntervalKey: @20, kTolKey: @10, TMMenuBarStyleKey: @"logo",
+                           kNotificationsKey: @YES,
                            TMShowTitleKey: @YES,
                            TMCardShowLogoKey: @YES, TMCardShowNameKey: @YES, TMCardShowPlanKey: @YES,
                            enabledKey(@"grok"): @YES, enabledKey(@"kimi"): @YES,
                            enabledKey(@"claude"): @YES, enabledKey(@"ollama"): @YES }];
     TMSetLanguage([d stringForKey:kLanguageKey]);
+    // Delegate only. Permission is asked the first time an alert is actually sent.
+    UNUserNotificationCenter.currentNotificationCenter.delegate = self;
     self.providers = [NSMutableDictionary new];
     self.queue = dispatch_queue_create("tokenmaxxing.readers", DISPATCH_QUEUE_SERIAL);
 
@@ -139,6 +144,60 @@ static NSString *enabledKey(NSString *k) { return [@"enabled." stringByAppending
     NSArray *ps = [self shownProviders];
     self.item.button.attributedTitle = TMStatusTitle(ps, tol, now);
     if (self.popover.isShown) [self layoutPanel];
+    if ([NSUserDefaults.standardUserDefaults boolForKey:kNotificationsKey])
+        [self evaluateAlerts:ps tolerance:tol now:now];
+}
+
+// Decide on the main thread (the record is stored before anything is sent), then ask and send.
+- (void)evaluateAlerts:(NSArray<TMProvider *> *)ps tolerance:(double)tol now:(NSDate *)now {
+    NSDictionary *byKey = [TMAlerts alertsForProviders:ps tolerance:tol now:now defaults:NSUserDefaults.standardUserDefaults];
+    NSMutableArray<UNNotificationRequest *> *reqs = [NSMutableArray array];
+    for (TMProvider *p in ps) {
+        NSArray<NSString *> *kinds = p.key ? byKey[p.key] : nil;
+        if (!kinds.count) continue;
+        TMVerdict *v = [TMVerdict verdictFor:p.primaryWindow now:now tolerance:tol];
+        for (NSString *kind in kinds) {
+            UNMutableNotificationContent *c = [UNMutableNotificationContent new];
+            NSString *fmt = [kind isEqualToString:@"strong"] ? TML(@"%@ · push hard") : TML(@"%@ · Overmaxing");
+            c.title = [NSString stringWithFormat:fmt, p.name ?: @""];
+            c.body = v.headline ?: @"";
+            c.sound = UNNotificationSound.defaultSound;
+            NSString *ident = [NSString stringWithFormat:@"tm.%@.%@", p.key, kind];
+            [reqs addObject:[UNNotificationRequest requestWithIdentifier:ident content:c trigger:nil]];
+        }
+    }
+    if (reqs.count) [self deliverAlerts:reqs];
+}
+
+- (void)deliverAlerts:(NSArray<UNNotificationRequest *> *)reqs {
+    UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+    [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
+        // Turned off while this was pending: send nothing, ask nothing.
+        if (![NSUserDefaults.standardUserDefaults boolForKey:kNotificationsKey]) return;
+        UNAuthorizationStatus st = settings.authorizationStatus;
+        if (st == UNAuthorizationStatusAuthorized) {
+            for (UNNotificationRequest *r in reqs) [center addNotificationRequest:r withCompletionHandler:^(NSError *e) {
+                if (e) NSLog(@"Tokenmaxxing: notification not delivered: %@", e);
+            }];
+            return;
+        }
+        if (st != UNAuthorizationStatusNotDetermined) return;
+        [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound)
+                              completionHandler:^(BOOL granted, NSError *error) {
+            if (error) NSLog(@"Tokenmaxxing: notification permission: %@", error);
+            if (!granted || ![NSUserDefaults.standardUserDefaults boolForKey:kNotificationsKey]) return;
+            for (UNNotificationRequest *r in reqs) [center addNotificationRequest:r withCompletionHandler:^(NSError *e) {
+                if (e) NSLog(@"Tokenmaxxing: notification not delivered: %@", e);
+            }];
+        }];
+    }];
+}
+
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+       willPresentNotification:(UNNotification *)notification
+         withCompletionHandler:(void (^)(UNNotificationPresentationOptions))completionHandler {
+    (void)center; (void)notification;
+    completionHandler(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionSound);
 }
 
 - (void)layoutPanel {
@@ -158,6 +217,8 @@ static NSString *enabledKey(NSString *k) { return [@"enabled." stringByAppending
     [self.panel setAnimating:YES];
     [self.popover.contentViewController.view.window makeKeyWindow];
 }
+
+- (void)popoverDidShow:(NSNotification *)n { [self.panel setAnimating:YES]; }
 
 - (void)popoverDidClose:(NSNotification *)n { [self.panel setAnimating:NO]; }
 
@@ -253,6 +314,9 @@ static NSString *enabledKey(NSString *k) { return [@"enabled." stringByAppending
     cfg.target = self;
     [menu addItem:NSMenuItem.separatorItem];
 
+    NSMenuItem *notes = [menu addItemWithTitle:TML(@"Notifications") action:@selector(toggleNotifications:) keyEquivalent:@""];
+    notes.target = self;
+    notes.state = [d boolForKey:kNotificationsKey] ? NSControlStateValueOn : NSControlStateValueOff;
     NSMenuItem *login = [menu addItemWithTitle:TML(@"Open at login") action:@selector(toggleLogin:) keyEquivalent:@""];
     login.target = self;
     login.state = SMAppService.mainAppService.status == SMAppServiceStatusEnabled ? NSControlStateValueOn : NSControlStateValueOff;
@@ -324,7 +388,7 @@ static NSString *enabledKey(NSString *k) { return [@"enabled." stringByAppending
     [self.popover close];
     NSAlert *a = [NSAlert new];
     a.messageText = TML(@"Kimi Code plan");
-    a.informativeText = TML(@"The Kimi CLI does not show the plan: type its name as shown on the website (e.g. Allegretto). For upgrade or downgrade advice, add prices and capacities to plans.json.");
+    a.informativeText = TML(@"The Kimi CLI does not show the plan: type its name as shown on the Kimi website. For upgrade or downgrade advice, add prices and capacities to plans.json.");
     NSTextField *f = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 220, 24)];
     f.stringValue = [TMPlanAdvisor configuredPlanForKey:@"kimi"] ?: @"";
     a.accessoryView = f;
@@ -354,6 +418,13 @@ static NSString *enabledKey(NSString *k) { return [@"enabled." stringByAppending
         [tpl writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
     }
     [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:path]];
+}
+
+- (void)toggleNotifications:(NSMenuItem *)it {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    BOOL on = ![d boolForKey:kNotificationsKey];
+    [d setBool:on forKey:kNotificationsKey];
+    if (on) [self updateUI];   // an already-active state notifies once; off leaves the record as it is
 }
 
 - (void)toggleLogin:(NSMenuItem *)item {

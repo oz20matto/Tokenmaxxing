@@ -5,6 +5,40 @@
 #import "../TMReaders.h"
 #import "../TMLocale.h"
 
+static NSString *tmFreshSupport(NSString *name) {
+    NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:
+        [NSString stringWithFormat:@"tm-logic-%d-%@", (int)NSProcessInfo.processInfo.processIdentifier, name]];
+    [NSFileManager.defaultManager removeItemAtPath:dir error:nil];
+    [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    TMSetSupportDirectoryOverride(dir);
+    return dir;
+}
+
+static NSString *tmMonthFile(NSDate *date) {
+    NSCalendar *cal = [NSCalendar calendarWithIdentifier:NSCalendarIdentifierGregorian];
+    cal.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0];
+    NSDateComponents *c = [cal components:NSCalendarUnitYear | NSCalendarUnitMonth fromDate:date];
+    return [NSString stringWithFormat:@"samples-%04ld-%02ld.csv", (long)c.year, (long)c.month];
+}
+
+// 15th of the current UTC month, so a few days either side stay in a file prune will keep.
+static long long tmMidMonth(void) {
+    NSCalendar *cal = [NSCalendar calendarWithIdentifier:NSCalendarIdentifierGregorian];
+    cal.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0];
+    NSDateComponents *c = [cal components:NSCalendarUnitYear | NSCalendarUnitMonth fromDate:[NSDate date]];
+    c.day = 15; c.hour = 12; c.minute = 0; c.second = 0;
+    return llround([cal dateFromComponents:c].timeIntervalSince1970);
+}
+
+static TMProvider *tmProv(NSString *key, double used, NSDate *reset, NSTimeInterval period, NSDate *at, NSString *error) {
+    TMProvider *p = [TMProvider new];
+    p.key = key;
+    p.error = error;
+    p.fetchedAt = at;
+    if (reset) p.windows = @[[TMWindow label:@"Week" used:used reset:reset period:period primary:YES]];
+    return p;
+}
+
 static void show(TMProvider *p) {
     printf("== %s  plan=%s\n", p.name.UTF8String, (p.plan ?: @"?").UTF8String);
     if (p.error) printf("   ERROR: %s\n", p.error.UTF8String);
@@ -28,6 +62,17 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         TMSetResourceDirectory([NSFileManager.defaultManager.currentDirectoryPath stringByAppendingPathComponent:@"Resources"]);
         TMSetLanguage(@"en");
+        // Child of the multi-process append test: write `n` samples into `dir`, then exit.
+        if (argc == 5 && !strcmp(argv[1], "--append-child")) {
+            TMSetSupportDirectoryOverride(@(argv[2]));
+            int n = atoi(argv[3]);
+            double base = atof(argv[4]);
+            NSDate *reset = [NSDate dateWithTimeIntervalSince1970:base + 2 * 86400];
+            for (int i = 0; i < n; i++)
+                [TMSamples recordProvider:tmProv(@"grok", 50, reset, 5 * 86400.0,
+                                                 [NSDate dateWithTimeIntervalSince1970:base + i], nil)];
+            return 0;
+        }
         if (argc > 1 && !strcmp(argv[1], "--it")) { TMSetLanguage(@"it"); argv++; argc--; }
         if (argc > 1 && !strcmp(argv[1], "--live")) {
             show([TMReaders readOllama]); show([TMReaders readClaudeTUI]);   // TUI only: the keychain would show a dialog for this unsigned tool
@@ -208,6 +253,342 @@ int main(int argc, char **argv) {
             old.fetchedAt = [fixed dateByAddingTimeInterval:-(2 * 3600 + 1)];
             BOOL ok = [p isStaleAt:fixed] && ![fresh isStaleAt:fixed] && [old isStaleAt:fixed];
             printf("%s stale when error is set\n", ok ? "OK" : "FAIL");
+            if (!ok) return 1;
+        }
+        // Samples: a temporary support folder, never the user's.
+        {
+            long long mid = tmMidMonth();
+            NSDate *reset = [NSDate dateWithTimeIntervalSince1970:mid + 2 * 86400];
+            NSTimeInterval period = 5 * 86400.0;
+            NSDate *early = [NSDate dateWithTimeIntervalSince1970:mid - 86400];
+            NSDate *late = [NSDate dateWithTimeIntervalSince1970:mid + 86400];
+            tmFreshSupport(@"round");
+            [TMHistory recordProvider:tmProv(@"grok", 21.5, reset, period, late, nil)];
+            [TMHistory recordProvider:tmProv(@"grok", 4.25, reset, period, early, nil)];
+            NSArray<TMSample *> *ss = [TMSamples samplesForKey:@"grok" reset:reset period:period];
+            BOOL ok = ss.count == 2
+                && fabs(ss[0].at - early.timeIntervalSince1970) < 0.01 && fabs(ss[0].used - 4.25) < 0.001
+                && fabs(ss[1].at - late.timeIntervalSince1970) < 0.01 && fabs(ss[1].used - 21.5) < 0.001;
+            printf("%s samples round-trip: %lu\n", ok ? "OK" : "FAIL", (unsigned long)ss.count);
+            if (!ok) return 1;
+        }
+        {
+            long long mid = tmMidMonth();
+            NSDate *reset = [NSDate dateWithTimeIntervalSince1970:mid + 2 * 86400];
+            NSTimeInterval period = 5 * 86400.0;
+            NSDate *at = [NSDate dateWithTimeIntervalSince1970:mid];
+            tmFreshSupport(@"reject");
+            [TMSamples recordProvider:tmProv(@"grok", 10, reset, period, at, @"read failed")];
+            [TMHistory recordProvider:tmProv(@"grok", 11, reset, period, at, @"read failed")];
+            [TMSamples recordProvider:tmProv(@"grok", 12, reset, 0, at, nil)];
+            [TMSamples recordProvider:tmProv(@"grok", 13, nil, period, at, nil)];
+            [TMSamples recordProvider:tmProv(@"Grok", 14, reset, period, at, nil)];
+            [TMSamples recordProvider:tmProv(@"grok!", 15, reset, period, at, nil)];
+            NSUInteger n = [TMSamples samplesForKey:@"grok" reset:reset period:period].count
+                + [TMSamples samplesForKey:@"grok!" reset:reset period:period].count
+                + [TMSamples samplesForKey:@"Grok" reset:reset period:period].count;
+            printf("%s samples rejected (error, period, key): %lu\n", n == 0 ? "OK" : "FAIL", (unsigned long)n);
+            if (n != 0) return 1;
+        }
+        {
+            TMSample *good = [TMSamples parseLine:@"1700000000,grok,12.50,1700604800,604800" key:@"grok"];
+            BOOL bad = [TMSamples parseLine:@"nope" key:@"grok"]
+                || [TMSamples parseLine:@"1,grok,10,2" key:@"grok"]
+                || [TMSamples parseLine:@"1,grok,10,2,3,extra" key:@"grok"]
+                || [TMSamples parseLine:@"1700000000,kimi,12.5,1700604800,604800" key:@"grok"]
+                || [TMSamples parseLine:@"1700000000,grok,NaN,1700604800,604800" key:@"grok"]
+                || [TMSamples parseLine:@"1700000000,grok,abc,1700604800,604800" key:@"grok"]
+                || [TMSamples parseLine:@"1700000000,grok,100.01,1700604800,604800" key:@"grok"]
+                || [TMSamples parseLine:@"1700000000,grok,-1,1700604800,604800" key:@"grok"];
+            BOOL ok = good && fabs(good.at - 1700000000) < 0.01 && fabs(good.used - 12.5) < 0.001 && !bad;
+            printf("%s parseLine rejects malformed rows\n", ok ? "OK" : "FAIL");
+            if (!ok) return 1;
+        }
+        {
+            long long mid = tmMidMonth();
+            long long R = mid + 2 * 86400, P = 5 * 86400, start = R - P;
+            NSString *dir = tmFreshSupport(@"window");
+            NSString *body = [NSString stringWithFormat:
+                @"%lld,grok,10,%lld,%lld\n%lld,grok,91,%lld,%lld\n%lld,grok,77,%lld,%lld\n%lld,grok,96,%lld,%lld\n",
+                mid, R, P, start - 3600, R, P, R + 3600, R, P,
+                // Inside the window by time, but it reported the previous period's reset (drifted reset).
+                start + 1800, start + 3600, P];
+            // Same service and reset, another window length (Kimi falling back from month to week).
+            body = [body stringByAppendingFormat:@"%lld,grok,55,%lld,%lld\n", mid + 60, R, P * 4];
+            [body writeToFile:[dir stringByAppendingPathComponent:tmMonthFile([NSDate dateWithTimeIntervalSince1970:mid])]
+                   atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            [[NSString stringWithFormat:@"%lld,grok,33,%lld,%lld\n", mid, R, P]
+                writeToFile:[dir stringByAppendingPathComponent:@"samples-2020-01.csv"]
+                 atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            NSArray<TMSample *> *ss = [TMSamples samplesForKey:@"grok"
+                                                        reset:[NSDate dateWithTimeIntervalSince1970:R]
+                                                       period:P];
+            BOOL ok = ss.count == 1 && fabs(ss[0].used - 10) < 0.001;
+            printf("%s samples outside the window: %lu\n", ok ? "OK" : "FAIL", (unsigned long)ss.count);
+            if (!ok) return 1;
+        }
+        {
+            // A damaged row (not UTF-8) hides only itself, not the rest of the month.
+            long long mid = tmMidMonth();
+            long long R = mid + 2 * 86400, P = 5 * 86400;
+            NSString *dir = tmFreshSupport(@"utf8");
+            NSMutableData *d = [NSMutableData data];
+            [d appendData:[[NSString stringWithFormat:@"%lld,grok,10,%lld,%lld\n", mid, R, P] dataUsingEncoding:NSUTF8StringEncoding]];
+            const char junk[] = {(char)0xFF, (char)0xFE, ',', 'g', '\n'};
+            [d appendBytes:junk length:sizeof junk];
+            [d appendData:[[NSString stringWithFormat:@"%lld,grok,20,%lld,%lld\n", mid + 60, R, P] dataUsingEncoding:NSUTF8StringEncoding]];
+            [d writeToFile:[dir stringByAppendingPathComponent:tmMonthFile([NSDate dateWithTimeIntervalSince1970:mid])] atomically:YES];
+            NSArray<TMSample *> *ss = [TMSamples samplesForKey:@"grok" reset:[NSDate dateWithTimeIntervalSince1970:R] period:P];
+            BOOL ok = ss.count == 2 && fabs(ss[1].used - 20) < 0.001;
+            printf("%s a non-UTF-8 row hides only itself: %lu\n", ok ? "OK" : "FAIL", (unsigned long)ss.count);
+            if (!ok) return 1;
+        }
+        {
+            // A row cut short by an earlier failed write does not swallow the next sample.
+            long long mid = tmMidMonth();
+            long long R = mid + 2 * 86400, P = 5 * 86400;
+            NSString *dir = tmFreshSupport(@"cut");
+            NSDate *at = [NSDate dateWithTimeIntervalSince1970:mid];
+            [[NSString stringWithFormat:@"%lld,gr", mid - 60]
+                writeToFile:[dir stringByAppendingPathComponent:tmMonthFile(at)] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            [TMSamples recordProvider:tmProv(@"grok", 30, [NSDate dateWithTimeIntervalSince1970:R], P, at, nil)];
+            NSArray<TMSample *> *ss = [TMSamples samplesForKey:@"grok" reset:[NSDate dateWithTimeIntervalSince1970:R] period:P];
+            BOOL ok = ss.count == 1 && fabs(ss[0].used - 30) < 0.001;
+            printf("%s a cut-short row does not swallow the next sample: %lu\n", ok ? "OK" : "FAIL", (unsigned long)ss.count);
+            if (!ok) return 1;
+        }
+        {
+            // Two app instances at once: 8 processes x 200 rows, none lost or overwritten.
+            long long mid = tmMidMonth();
+            NSString *dir = tmFreshSupport(@"procs");
+            NSString *me = NSProcessInfo.processInfo.arguments.firstObject;
+            NSMutableArray<NSTask *> *tasks = [NSMutableArray array];
+            for (int k = 0; k < 8; k++) {
+                NSTask *task = [NSTask new];
+                task.executableURL = [NSURL fileURLWithPath:me];
+                task.arguments = @[@"--append-child", dir, @"200", [NSString stringWithFormat:@"%lld", mid]];
+                if (![task launchAndReturnError:nil]) { printf("FAIL cannot start append child\n"); return 1; }
+                [tasks addObject:task];
+            }
+            for (NSTask *task in tasks) [task waitUntilExit];
+            NSString *text = [NSString stringWithContentsOfFile:[dir stringByAppendingPathComponent:tmMonthFile([NSDate dateWithTimeIntervalSince1970:mid])]
+                                                       encoding:NSUTF8StringEncoding error:nil];
+            NSUInteger rows = 0, good = 0;
+            for (NSString *row in [text componentsSeparatedByString:@"\n"]) {
+                if (!row.length) continue;
+                rows++;
+                if ([TMSamples parseLine:row key:@"grok"]) good++;
+            }
+            BOOL ok = rows == 1600 && good == 1600;
+            printf("%s concurrent appends from 8 processes: %lu rows, %lu valid\n", ok ? "OK" : "FAIL",
+                   (unsigned long)rows, (unsigned long)good);
+            if (!ok) return 1;
+        }
+        {
+            long long mid = tmMidMonth();
+            long long R = mid + 2 * 86400, P = 5 * 86400, start = R - P;
+            NSString *dir = tmFreshSupport(@"cap");
+            NSMutableString *csv = [NSMutableString string];
+            for (int i = 0; i < 500; i++) {
+                long long at = start + (R - start) * i / 499;
+                [csv appendFormat:@"%lld,grok,%.2f,%lld,%lld\n", at, 100.0 * i / 499.0, R, P];
+            }
+            [csv writeToFile:[dir stringByAppendingPathComponent:tmMonthFile([NSDate dateWithTimeIntervalSince1970:mid])]
+                  atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            NSArray<TMSample *> *ss = [TMSamples samplesForKey:@"grok"
+                                                        reset:[NSDate dateWithTimeIntervalSince1970:R]
+                                                       period:P];
+            BOOL ok = ss.count == 400
+                && fabs(ss.firstObject.at - start) < 1 && fabs(ss.firstObject.used - 0) < 0.001
+                && fabs(ss.lastObject.at - R) < 1 && fabs(ss.lastObject.used - 100) < 0.001;
+            printf("%s samples capped at 400: %lu\n", ok ? "OK" : "FAIL", (unsigned long)ss.count);
+            if (!ok) return 1;
+        }
+        {
+            NSString *dir = tmFreshSupport(@"prune");
+            NSCalendar *cal = [NSCalendar calendarWithIdentifier:NSCalendarIdentifierGregorian];
+            cal.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0];
+            NSDate *now = [NSDate date];
+            NSDateComponents *cur = [cal components:NSCalendarUnitYear | NSCalendarUnitMonth fromDate:now];
+            cur.day = 1; cur.hour = 0; cur.minute = 0; cur.second = 0;
+            NSDate *curMonth = [cal dateFromComponents:cur];
+            NSDate *keepMonth = [cal dateByAddingUnit:NSCalendarUnitMonth value:-2 toDate:curMonth options:0];
+            NSDate *dropMonth = [cal dateByAddingUnit:NSCalendarUnitMonth value:-3 toDate:curMonth options:0];
+            NSString *keepName = tmMonthFile(keepMonth), *dropName = tmMonthFile(dropMonth);
+            [@"old\n" writeToFile:[dir stringByAppendingPathComponent:dropName] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            [@"mid\n" writeToFile:[dir stringByAppendingPathComponent:keepName] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            [@"keep\n" writeToFile:[dir stringByAppendingPathComponent:@"samples-notes.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            [@"x\n" writeToFile:[dir stringByAppendingPathComponent:@"other.csv"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            NSDate *reset = [now dateByAddingTimeInterval:2 * 86400];
+            [TMHistory recordProvider:tmProv(@"grok", 12, reset, 7 * 86400.0, now, nil)];
+            NSFileManager *fm = NSFileManager.defaultManager;
+            BOOL ok = ![fm fileExistsAtPath:[dir stringByAppendingPathComponent:dropName]]
+                && [fm fileExistsAtPath:[dir stringByAppendingPathComponent:keepName]]
+                && [fm fileExistsAtPath:[dir stringByAppendingPathComponent:@"samples-notes.txt"]]
+                && [fm fileExistsAtPath:[dir stringByAppendingPathComponent:@"other.csv"]]
+                && [fm fileExistsAtPath:[dir stringByAppendingPathComponent:tmMonthFile(now)]]
+                && [TMSamples samplesForKey:@"grok" reset:reset period:7 * 86400.0].count == 1;
+            printf("%s samples prune keeps two months: %s\n", ok ? "OK" : "FAIL", dropName.UTF8String);
+            if (!ok) return 1;
+        }
+        // Alerts: once per kind per period. No notification center.
+        {
+            NSDate *now = [NSDate dateWithTimeIntervalSince1970:1700000000];
+            NSTimeInterval period = 7 * 86400.0;
+            NSDate *reset = [now dateByAddingTimeInterval:4 * 86400];
+            TMProvider *p = tmProv(@"claude", 70, reset, period, now, nil);
+            TMVerdict *over = [TMVerdict verdictFor:p.primaryWindow now:now tolerance:10];
+            NSDictionary *rec = nil;
+            NSArray *first = [TMAlerts alertsForProvider:p verdict:over now:now record:nil newRecord:&rec];
+            NSDictionary *again = nil;
+            NSArray *second = [TMAlerts alertsForProvider:p verdict:over now:now record:rec newRecord:&again];
+            BOOL ok = over.state == TMStateOver && !over.strong
+                && [first isEqualToArray:@[@"over"]] && second.count == 0
+                && [rec[@"over"] boolValue] && ![rec[@"strong"] boolValue]
+                && [again[@"over"] boolValue]
+                && fabs([rec[@"reset"] doubleValue] - reset.timeIntervalSince1970) < 0.5
+                && fabs([rec[@"period"] doubleValue] - period) < 0.5;
+            printf("%s alert over, once\n", ok ? "OK" : "FAIL");
+            if (!ok) return 1;
+
+            TMProvider *pOk = tmProv(@"claude", 43, reset, period, now, nil);
+            TMVerdict *okv = [TMVerdict verdictFor:pOk.primaryWindow now:now tolerance:10];
+            NSDictionary *quiet = nil;
+            NSArray *none = [TMAlerts alertsForProvider:pOk verdict:okv now:now record:nil newRecord:&quiet];
+            NSDictionary *mid = nil;
+            NSArray *left = [TMAlerts alertsForProvider:pOk verdict:okv now:now record:rec newRecord:&mid];
+            NSDictionary *back = nil;
+            NSArray *re = [TMAlerts alertsForProvider:p verdict:over now:now record:mid newRecord:&back];
+            BOOL round = okv.state == TMStateOk && !okv.strong && none.count == 0 && quiet == nil
+                && left.count == 0 && [mid[@"over"] boolValue] && re.count == 0;
+            printf("%s alert over, then ok, then over: no second notice\n", round ? "OK" : "FAIL");
+            if (!round) return 1;
+
+            NSDate *shift = [reset dateByAddingTimeInterval:3600];
+            TMProvider *pShift = tmProv(@"claude", 70, shift, period, now, nil);
+            TMVerdict *overS = [TMVerdict verdictFor:pShift.primaryWindow now:now tolerance:10];
+            NSDictionary *held = nil;
+            NSArray *drift = [TMAlerts alertsForProvider:pShift verdict:overS now:now record:rec newRecord:&held];
+            BOOL same = overS.state == TMStateOver && drift.count == 0 && [held[@"over"] boolValue];
+            printf("%s alert same period when the reset moves by 1h\n", same ? "OK" : "FAIL");
+            if (!same) return 1;
+
+            NSDate *next = [reset dateByAddingTimeInterval:period];
+            TMProvider *pNext = tmProv(@"claude", 70, next, period, now, nil);
+            TMVerdict *overN = [TMVerdict verdictFor:pNext.primaryWindow now:now tolerance:10];
+            NSDictionary *fresh = nil;
+            NSArray *more = [TMAlerts alertsForProvider:pNext verdict:overN now:now record:rec newRecord:&fresh];
+            BOOL anew = overN.state == TMStateOver && [more isEqualToArray:@[@"over"]]
+                && [fresh[@"over"] boolValue]
+                && fabs([fresh[@"reset"] doubleValue] - next.timeIntervalSince1970) < 0.5;
+            printf("%s alert new period notifies over again\n", anew ? "OK" : "FAIL");
+            if (!anew) return 1;
+        }
+        {
+            NSDate *now = [NSDate dateWithTimeIntervalSince1970:1700000000];
+            NSTimeInterval period = 7 * 86400.0;
+            NSDate *reset = [now dateByAddingTimeInterval:3 * 3600];
+            TMProvider *p = tmProv(@"grok", 24, reset, period, now, nil);
+            TMVerdict *v = [TMVerdict verdictFor:p.primaryWindow now:now tolerance:10];
+            NSDictionary *rec = nil;
+            NSArray *first = [TMAlerts alertsForProvider:p verdict:v now:now record:nil newRecord:&rec];
+            NSDictionary *again = nil;
+            NSArray *second = [TMAlerts alertsForProvider:p verdict:v now:now record:rec newRecord:&again];
+            BOOL ok = v.strong && v.state == TMStateUnder
+                && [first isEqualToArray:@[@"strong"]] && second.count == 0
+                && [rec[@"strong"] boolValue] && ![rec[@"over"] boolValue]
+                && [again[@"strong"] boolValue];
+            printf("%s alert strong, once\n", ok ? "OK" : "FAIL");
+            if (!ok) return 1;
+
+            // Over already sent this period, then the pace drops into strong: the other flag stays.
+            TMProvider *hot = tmProv(@"grok", 100, reset, period, now, nil);
+            TMVerdict *ov = [TMVerdict verdictFor:hot.primaryWindow now:now tolerance:10];
+            NSDictionary *both = nil;
+            NSArray *sentOver = [TMAlerts alertsForProvider:hot verdict:ov now:now record:nil newRecord:&both];
+            NSDictionary *kept = nil;
+            NSArray *sentStrong = [TMAlerts alertsForProvider:p verdict:v now:now record:both newRecord:&kept];
+            BOOL pair = ov.state == TMStateOver && !ov.strong
+                && [sentOver isEqualToArray:@[@"over"]] && [sentStrong isEqualToArray:@[@"strong"]]
+                && [kept[@"over"] boolValue] && [kept[@"strong"] boolValue];
+            printf("%s alert over and strong are separate flags\n", pair ? "OK" : "FAIL");
+            if (!pair) return 1;
+        }
+        {
+            NSDate *now = [NSDate dateWithTimeIntervalSince1970:1700000000];
+            NSTimeInterval period = 7 * 86400.0;
+            NSDate *reset = [now dateByAddingTimeInterval:4 * 86400];
+            TMVerdict *over = [TMVerdict new];
+            over.state = TMStateOver;
+            NSDictionary *prior = @{ @"reset": @(reset.timeIntervalSince1970), @"period": @(period),
+                                     @"over": @NO, @"strong": @NO };
+            TMProvider *bad = tmProv(@"claude", 70, reset, period, now, @"read failed");
+            NSDictionary *out1 = nil;
+            NSArray *e1 = [TMAlerts alertsForProvider:bad verdict:over now:now record:prior newRecord:&out1];
+            TMProvider *old = tmProv(@"claude", 70, reset, period, [now dateByAddingTimeInterval:-(2 * 3600 + 1)], nil);
+            NSDictionary *out2 = nil;
+            NSArray *e2 = [TMAlerts alertsForProvider:old verdict:over now:now record:prior newRecord:&out2];
+            BOOL ok = [bad isStaleAt:now] && [old isStaleAt:now]
+                && e1.count == 0 && [out1 isEqualToDictionary:prior]
+                && e2.count == 0 && [out2 isEqualToDictionary:prior];
+            printf("%s alert stale sends nothing\n", ok ? "OK" : "FAIL");
+            if (!ok) return 1;
+
+            TMProvider *nr = [TMProvider new];
+            nr.key = @"claude"; nr.fetchedAt = now;
+            nr.windows = @[[TMWindow label:@"Week" used:70 reset:nil period:period primary:YES]];
+            NSDictionary *out3 = nil;
+            NSArray *e3 = [TMAlerts alertsForProvider:nr verdict:over now:now record:prior newRecord:&out3];
+            TMProvider *empty = tmProv(@"claude", 70, nil, period, now, nil);
+            NSDictionary *out4 = nil;
+            NSArray *e4 = [TMAlerts alertsForProvider:empty verdict:over now:now record:prior newRecord:&out4];
+            BOOL bare = nr.primaryWindow.resetAt == nil && empty.primaryWindow == nil
+                && e3.count == 0 && [out3 isEqualToDictionary:prior]
+                && e4.count == 0 && [out4 isEqualToDictionary:prior];
+            printf("%s alert without a reset or a window sends nothing\n", bare ? "OK" : "FAIL");
+            if (!bare) return 1;
+        }
+        // A hand-edited record with values of another type counts as nothing sent, without throwing.
+        {
+            NSDate *now = [NSDate dateWithTimeIntervalSince1970:1700000000];
+            NSDate *reset = [now dateByAddingTimeInterval:4 * 86400];
+            TMProvider *p = tmProv(@"claude", 70, reset, 7 * 86400.0, now, nil);
+            TMVerdict *v = [TMVerdict verdictFor:p.primaryWindow now:now tolerance:10];
+            NSDictionary *junk = @{ @"reset": @(reset.timeIntervalSince1970), @"period": @(7 * 86400.0),
+                                    @"over": @[@1], @"strong": @{} };
+            NSDictionary *out = nil;
+            NSArray *k = [TMAlerts alertsForProvider:p verdict:v now:now record:junk newRecord:&out];
+            BOOL ok = [k isEqualToArray:@[@"over"]] && [out[@"over"] isKindOfClass:NSNumber.class];
+            printf("%s alert record of the wrong type does not throw\n", ok ? "OK" : "FAIL");
+            if (!ok) return 1;
+        }
+        // Alerts persist through the defaults: a restart in the same period sends nothing again.
+        {
+            NSString *suite = [NSString stringWithFormat:@"tm-logic-alerts-%d", (int)NSProcessInfo.processInfo.processIdentifier];
+            NSUserDefaults *d1 = [[NSUserDefaults alloc] initWithSuiteName:suite];
+            [d1 removePersistentDomainForName:suite];
+            NSDate *now = [NSDate date];
+            TMProvider *p = tmProv(@"claude", 70, [now dateByAddingTimeInterval:4 * 86400], 7 * 86400.0, now, nil);
+            TMProvider *q = tmProv(@"kimi", 43, [now dateByAddingTimeInterval:4 * 86400], 7 * 86400.0, now, nil);
+            NSDictionary *a = [TMAlerts alertsForProviders:@[p, q] tolerance:10 now:now defaults:d1];
+            [d1 synchronize];
+            NSUserDefaults *d2 = [[NSUserDefaults alloc] initWithSuiteName:suite];
+            NSDictionary *b = [TMAlerts alertsForProviders:@[p, q] tolerance:10 now:now defaults:d2];
+            NSDictionary *stored = [d2 dictionaryForKey:@"alerts.sent"];
+            BOOL ok = [a isEqualToDictionary:@{@"claude": @[@"over"]}] && b.count == 0
+                && [stored[@"claude"][@"over"] boolValue] && stored[@"kimi"] == nil;
+            [d2 removePersistentDomainForName:suite];
+            printf("%s alert record persists across a restart\n", ok ? "OK" : "FAIL");
+            if (!ok) return 1;
+        }
+        {
+            BOOL it = TMItalian();
+            NSString *push = [NSString stringWithFormat:TML(@"%@ · push hard"), @"Grok"];
+            NSString *over = [NSString stringWithFormat:TML(@"%@ · Overmaxing"), @"Grok"];
+            BOOL ok = [TML(@"Notifications") isEqualToString:(it ? @"Notifiche" : @"Notifications")]
+                && [over isEqualToString:@"Grok · Overmaxing"]
+                && [push isEqualToString:(it ? @"Grok · spingi forte" : @"Grok · push hard")];
+            printf("%s alert strings\n", ok ? "OK" : "FAIL");
             if (!ok) return 1;
         }
         // Italian article in front of the percent the sentences actually show.
