@@ -763,9 +763,11 @@ static int alertsLock(void) {
     NSString *path = [[TMPlanAdvisor supportDirectory] stringByAppendingPathComponent:@"alerts.lock"];
     int fd = open(path.fileSystemRepresentation, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
     if (fd < 0) return -1;
-    int rc;
-    do { rc = flock(fd, LOCK_EX); } while (rc != 0 && errno == EINTR);
-    if (rc != 0) { close(fd); return -1; }
+    // Main thread: never wait on a stopped instance. Up to ~0.5 s, then fail open.
+    for (int i = 0; flock(fd, LOCK_EX | LOCK_NB) != 0; i++) {
+        if ((errno != EWOULDBLOCK && errno != EINTR) || i >= 10) { close(fd); return -1; }
+        usleep(50000);
+    }
     return fd;
 }
 
