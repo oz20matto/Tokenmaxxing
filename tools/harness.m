@@ -1,5 +1,5 @@
 // Renders the same panel and menu bar title as the app to PNG, in light and dark, English and Italian.
-// Also writes panel-<lang>-<mode>-open.png with the Kimi card's details open.
+// Also writes panel-<lang>-<mode>-open.png with the Grok card's details open.
 // Menu-bar-only apps cannot be screenshotted from a script, so this is how the UI is checked
 // before installing.
 // Usage (from the repo folder): tools/bin/harness <output-folder> [--live]
@@ -24,9 +24,9 @@ static NSArray<TMProvider *> *sample(NSDate *now) {
     // Week only in this sample: no 5-hour window.
     TMProvider *c = [TMProvider new]; c.key = @"claude"; c.name = @"Claude"; c.plan = @"Max 5x";
     c.windows = @[[TMWindow label:@"Week" used:90 reset:[now dateByAddingTimeInterval:2 * 86400] period:7 * 86400 primary:YES]];
-    // Free: a weekly allowance, plus a 5-hour session.
+    // Free: weekly allowance at 14%, so the percent chip fits in the fill, plus a 5-hour session.
     TMProvider *o = [TMProvider new]; o.key = @"ollama"; o.name = @"Ollama"; o.plan = @"Free";
-    o.windows = @[[TMWindow label:@"Week" used:30 reset:[now dateByAddingTimeInterval:5 * 86400] period:7 * 86400 primary:YES],
+    o.windows = @[[TMWindow label:@"Week" used:14 reset:[now dateByAddingTimeInterval:5 * 86400] period:7 * 86400 primary:YES],
                   [TMWindow label:@"Session" used:20 reset:[now dateByAddingTimeInterval:3 * 3600] period:5 * 3600 primary:NO]];
     return @[g, k, c, o];
 }
@@ -76,9 +76,12 @@ int main(int argc, char **argv) {
     if (sampleMode && !getenv("TM_HARNESS_ISOLATED")) {
         char home[] = "/tmp/tm-harness-XXXXXX";
         if (!mkdtemp(home)) { perror("mkdtemp"); return 1; }
-        if (setenv("CFFIXED_USER_HOME", home, 1) || setenv("TM_HARNESS_ISOLATED", "1", 1)) { perror("setenv"); return 1; }
+        if (setenv("CFFIXED_USER_HOME", home, 1) || setenv("TM_HARNESS_ISOLATED", "1", 1)) {
+            perror("setenv"); rmdir(home); return 1;
+        }
         execvp(argv[0], argv);
         perror("execvp");
+        rmdir(home);
         return 1;
     }
     @autoreleasepool {
@@ -86,6 +89,7 @@ int main(int argc, char **argv) {
         TMSetResourceDirectory([NSFileManager.defaultManager.currentDirectoryPath stringByAppendingPathComponent:@"Resources"]);
         NSString *out = argc > 1 ? @(argv[1]) : @".";
         BOOL live = argc > 2 && !strcmp(argv[2], "--live");
+        NSString *sampleSupport = nil;
         // Sample shots use a fixed made-up day at 10:00 local (Monday 7 January 2030), so the clock
         // and the reset dates in the details are the same on every run and never the render date.
         NSDateComponents *fixed = [NSDateComponents new];
@@ -94,11 +98,11 @@ int main(int argc, char **argv) {
         if (!live) {
             // Sample shots also get a Grok series and four closed periods, written into a fresh
             // temporary folder (never the user's Application Support, even if isolation changes).
-            NSString *support = [NSTemporaryDirectory() stringByAppendingPathComponent:
+            sampleSupport = [NSTemporaryDirectory() stringByAppendingPathComponent:
                 [NSString stringWithFormat:@"tm-harness-%d", (int)NSProcessInfo.processInfo.processIdentifier]];
-            [NSFileManager.defaultManager removeItemAtPath:support error:nil];
-            [NSFileManager.defaultManager createDirectoryAtPath:support withIntermediateDirectories:YES attributes:nil error:nil];
-            TMSetSupportDirectoryOverride(support);
+            [NSFileManager.defaultManager removeItemAtPath:sampleSupport error:nil];
+            [NSFileManager.defaultManager createDirectoryAtPath:sampleSupport withIntermediateDirectories:YES attributes:nil error:nil];
+            TMSetSupportDirectoryOverride(sampleSupport);
             NSDate *reset = [now dateByAddingTimeInterval:4 * 86400];
             NSTimeInterval period = 7 * 86400;
             double start = reset.timeIntervalSince1970 - period;
@@ -116,7 +120,7 @@ int main(int argc, char **argv) {
                 @{@"used": @36}, @{@"used": @81}, @{@"used": @48}, @{@"used": @64}
             ]}};
             NSData *data = [NSJSONSerialization dataWithJSONObject:hist options:0 error:nil];
-            [data writeToFile:[support stringByAppendingPathComponent:@"history.json"] atomically:YES];
+            [data writeToFile:[sampleSupport stringByAppendingPathComponent:@"history.json"] atomically:YES];
         }
 
         // TM_LANG=it renders only Italian (useful with --live, which reads once per language).
@@ -146,7 +150,7 @@ int main(int argc, char **argv) {
 
                     TMPanelView *openPanel = [[TMPanelView alloc] initWithFrame:NSMakeRect(0, 0, TM_PANEL_W, 100)];
                     openPanel.appearance = ap;
-                    [openPanel setOpenProviderKey:@"kimi"];
+                    [openPanel setOpenProviderKey:@"grok"];
                     [openPanel showProviders:ps tolerance:10 updatedAt:now busy:NO now:now];
                     NSView *openBg = [[NSView alloc] initWithFrame:openPanel.bounds];
                     openBg.appearance = ap; openBg.wantsLayer = YES;
@@ -168,6 +172,10 @@ int main(int argc, char **argv) {
             }
         }
         printf("PNG in %s\n", out.UTF8String);
+        if (sampleSupport) [NSFileManager.defaultManager removeItemAtPath:sampleSupport error:nil];
+        const char *home = getenv("CFFIXED_USER_HOME");
+        if (!live && home && strncmp(home, "/tmp/tm-harness-", sizeof("/tmp/tm-harness-") - 1) == 0)
+            [NSFileManager.defaultManager removeItemAtPath:@(home) error:nil];
     }
     return 0;
 }

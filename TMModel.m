@@ -6,6 +6,8 @@
 #include <unistd.h>
 #include <errno.h>
 #include <sys/stat.h>
+#include <sys/file.h>
+#import <CoreFoundation/CoreFoundation.h>
 
 #pragma mark - Formatting
 
@@ -756,9 +758,33 @@ static NSArray<TMSample *> *capSamples(NSArray<TMSample *> *sorted) {
     return kind ? @[kind] : @[];
 }
 
+// -1: no lock (fail open). The directory is the support folder, which the app creates.
+static int alertsLock(void) {
+    NSString *path = [[TMPlanAdvisor supportDirectory] stringByAppendingPathComponent:@"alerts.lock"];
+    int fd = open(path.fileSystemRepresentation, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd < 0) return -1;
+    int rc;
+    do { rc = flock(fd, LOCK_EX); } while (rc != 0 && errno == EINTR);
+    if (rc != 0) { close(fd); return -1; }
+    return fd;
+}
+
+static void alertsUnlock(int fd) {
+    if (fd < 0) return;
+    flock(fd, LOCK_UN);
+    close(fd);
+}
+
+static void alertsSyncDisk(NSUserDefaults *d) {
+    CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
+    [d synchronize];
+}
+
 + (NSDictionary<NSString *, NSArray<NSString *> *> *)alertsForProviders:(NSArray<TMProvider *> *)ps
                                                              tolerance:(double)tol now:(NSDate *)now
                                                               defaults:(NSUserDefaults *)d {
+    int fd = alertsLock();
+    if (fd >= 0) alertsSyncDisk(d);
     NSDictionary *sent = [d dictionaryForKey:@"alerts.sent"] ?: @{};
     NSMutableDictionary *next = [sent mutableCopy];
     NSMutableDictionary *out = [NSMutableDictionary dictionary];
@@ -766,15 +792,33 @@ static NSArray<TMSample *> *capSamples(NSArray<TMSample *> *sorted) {
     for (TMProvider *p in ps) {
         if (!p.key.length) continue;
         TMWindow *w = p.primaryWindow;
+        NSString *slot = (w.label.length) ? [NSString stringWithFormat:@"%@|%@", p.key, w.label] : p.key;
+        BOOL labeled = w.label.length && ![slot isEqualToString:p.key];
+        id raw = sent[slot];
+        BOOL adoptLegacy = NO;
+        if (labeled && ![raw isKindOfClass:NSDictionary.class] && [sent[p.key] isKindOfClass:NSDictionary.class]) {
+            raw = sent[p.key];
+            adoptLegacy = YES;
+        }
+        if (labeled && next[p.key]) { [next removeObjectForKey:p.key]; changed = YES; }
         TMVerdict *v = w ? [TMVerdict verdictFor:w now:now tolerance:tol] : nil;
-        id raw = sent[p.key];
         NSDictionary *rec = [raw isKindOfClass:NSDictionary.class] ? raw : nil;
         NSDictionary *fresh = nil;
         NSArray *kinds = [self alertsForProvider:p verdict:v now:now record:rec newRecord:&fresh];
-        if (fresh && fresh != rec) { next[p.key] = fresh; changed = YES; }
+        if (adoptLegacy) {
+            next[slot] = (fresh && fresh != rec) ? fresh : rec;
+            changed = YES;
+        } else if (fresh && fresh != rec) {
+            next[slot] = fresh;
+            changed = YES;
+        }
         if (kinds.count) out[p.key] = kinds;
     }
-    if (changed) [d setObject:next forKey:@"alerts.sent"];
+    if (changed) {
+        [d setObject:next forKey:@"alerts.sent"];
+        if (fd >= 0) alertsSyncDisk(d);
+    }
+    alertsUnlock(fd);
     return out;
 }
 

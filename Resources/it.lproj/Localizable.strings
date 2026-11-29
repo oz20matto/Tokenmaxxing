@@ -101,6 +101,7 @@
 "Logo" = "Logo";
 "Name" = "Nome";
 "Plan" = "Piano";
+"Bolt in menu bar" = "Fulmine nella barra";
 "Monthly" = "Mensile";
 "Not connected" = "Non collegato";
 "Couldn't read usage" = "Lettura fallita";
@@ -127,7 +128,7 @@
 "%@ · Overmaxing" = "%@ · Overmaxing";
 "%@ · push hard" = "%@ · spingi forte";
 
-/* Proposta C — expanded details */
+/* Open-card sentences */
 "%lds" = "%lds";
 "You've used " = "Hai usato il ";
 "; by now you should be at about " = "; a questo punto dovresti essere intorno al ";

@@ -41,7 +41,7 @@ The on-pace range is a band around the share of the period already gone. The def
 
 The emoji moves with the state: it flickers below the band, floats inside it, and pulses above it. With Reduce motion turned on in System Settings → Accessibility → Display, it stays still.
 
-In the last 12 hours of a period of at least a day, when you are below the band and at least 20% is still left, the countdown and the pie turn orange. A ⚡︎ shows in the menu bar.
+In the last 12 hours of a period of at least a day, when you are below the band and at least 20% is still left, the countdown and the pie turn orange. A ⚡︎ shows in the menu bar. ⚙︎ → Customize → Bolt in menu bar turns that mark off. It stays on unless you turn it off.
 
 Each subscription is a card: logo, name, plan, and the quota pill. The bar's fill is your usage. The green band is the on-pace range. The tick is where you should be by now. Under the bar: the kind of limit, a compact countdown (`4d`, `15d`), and a pie of the time still left. A secondary window, such as 5 hours, is a ring with its percent, to the left of that row.
 
@@ -50,12 +50,12 @@ Hover the pill, the bar, or a ring for a short explanation. The pill says how mu
 Click a card to open its details. Only one card is open at a time.
 
 <p align="center">
-  <img src="docs/panel-open-light.png" width="360" alt="Panel in light mode with the Grok card open: Used, Expected with its band, Ideal pace, Projection with the share that would go to waste, Reset, the trend chart, and the plan line">
+  <img src="docs/panel-open-light.png" width="360" alt="Panel in light mode with the Grok card open: sentences for how much is used and where you should be, the pace until reset, the trend chart, and the plan line">
   <img src="docs/panel-open-dark.png" width="360" alt="The same open card in dark mode">
 </p>
 
-- **Now**: Used, and Expected with the on-pace range next to it.
-- **Until reset**: Ideal pace (per day, or per hour in the last two days), Projection, and Reset. Projection is the share you will reach at the current pace, with what would go to waste. Above the band it says when you run out. Early in a period it says "too early to tell".
+- **Now**: a sentence for how much you have used. When the pace is known, it goes on with where you should be by now and the on-pace range.
+- **Until reset**: a sentence for the projection, then a sentence for the pace. The projection is the share you will reach at the current pace, with what would go to waste. Above the band it says when you run out. Early in a period it says "too early to tell". At 100% it says the limit is reached. The pace sentence is how much to use per day, or per hour when less than a day is left, to reach 100% by the reset, or the ceiling to stay under until the reset when you are above the band. Without a known pace, the section says when the window resets.
 - **Trend**: this period's usage, one point per read, against the ideal pace and its band, with a mark at now. Under it, the closing values of up to eight past periods. The chart starts with the second read; without a reset time there is no chart.
 - **Plan line**: whether your plan fits, or which plan to consider and the monthly price difference. See [Plan advice](#plan-advice). Without a plan name, the card asks you to set one from ⚙︎.
 
@@ -95,11 +95,13 @@ The price ladders live in `TMModel.m`. You can replace them with `~/Library/Appl
 | Claude (Claude Code) | `claude` TUI `/usage` is the usual source (no MCP servers, no permission prompts). ⚙︎ → Connect Claude… is an optional read-only keychain fallback, kept in memory until expiry, with no token refresh and no keychain writes | week (and 5 hours when the tool shows it) |
 | Ollama (cloud) | The local Ollama server, `GET /api/balance` | week, session |
 
+When the Ollama app is closed, the read starts a short-lived headless `ollama serve` (no window) and stops it after the read.
+
 These reads do not spend quota, with one exception. Every time Claude Code starts, it sends a one-token "quota" message. Turning that message off (`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`) makes `/usage` fail, so each Claude read costs one token. The app reads once per refresh: every 15, 20, 30, or 60 minutes, from ⚙︎ → Refresh every.
 
 No telemetry. Grok, Kimi, and Claude are read through their own command-line tools, and Ollama is read from the local server. The app itself calls the network only for the optional Claude keychain fallback, and for an Ollama server you point it to with `ollamaURL`.
 
-**Claude.** The usual source is the `claude` TUI: the app reads `/usage` from it. That start is what sends the one-token message above. Optional fallback: ⚙︎ → Connect Claude… reads "Claude Code-credentials" from the keychain once. macOS may ask. The access token, its expiry, and the plan name stay in memory until the token expires. The app never refreshes the token and never writes to the keychain. Later automatic reads do not touch the keychain. When the login has expired, open `claude` once so it renews its own login, then choose Connect Claude… again. Tokens are not written to disk or to logs.
+**Claude.** The usual source is the `claude` TUI: the app reads `/usage` from it. The plan is read from `~/.claude.json` (`oauthAccount`) unless it is set by hand. That start is what sends the one-token message above. Optional fallback: ⚙︎ → Connect Claude… reads "Claude Code-credentials" from the keychain once. macOS may ask. The access token, its expiry, and the plan name stay in memory until the token expires. The app never refreshes the token and never writes to the keychain. Later automatic reads do not touch the keychain. When the login has expired, open `claude` once so it renews its own login, then choose Connect Claude… again. Tokens are not written to disk or to logs.
 
 **Kimi.** The CLI does not show the plan. Set it from ⚙︎ → Set the Kimi plan….
 
@@ -157,6 +159,8 @@ defaults write com.ozonllp.tokenmaxxing ollamaURL http://ollama.example:11434
 English is the base language. Italian is included. The app follows the system language, or your choice in ⚙︎ → Language (System, English, or Italiano).
 
 ⚙︎ → Menu bar → Logos is the default. Letters uses the initial instead of the logo.
+
+⚙︎ → Customize turns the panel title on or off, and the logo, the name, and the plan on each card. Bolt in menu bar is in that submenu too.
 
 ⚙︎ → Subscriptions shown turns each card on or off.
 

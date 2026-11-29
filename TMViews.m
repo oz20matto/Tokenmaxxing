@@ -9,6 +9,7 @@ NSString *const TMShowTitleKey = @"showTitle";
 NSString *const TMCardShowLogoKey = @"cardShowLogo";
 NSString *const TMCardShowNameKey = @"cardShowName";
 NSString *const TMCardShowPlanKey = @"cardShowPlan";
+NSString *const TMShowBoltKey = @"showBolt";
 
 // Unset matches the @YES registered at launch. The harness never calls registerDefaults.
 static BOOL cardShown(NSString *key) {
@@ -1380,6 +1381,12 @@ static CGFloat drawPastPeriods(NSArray<NSNumber *> *finals, CGFloat y, CGFloat W
     return ceil(y);
 }
 
+BOOL TMPercentFitsInside(CGFloat fillW, CGFloat textW) {
+    if (!(fillW > 0) || !isfinite(fillW) || !isfinite(textW) || textW < 0) return NO;
+    CGFloat bw = ceil(textW) + 10.0;
+    return fillW >= bw + 4.0;
+}
+
 // x of a % drawn past the fill. Base is the end of the fill + 7. The text rect,
 // outset by 3pt, that hits the expected band or the tick moves to the right of
 // both. If that x no longer fits in the bar, the base x stays.
@@ -1406,7 +1413,7 @@ static CGFloat percentOutsideX(CGFloat baseX, CGFloat textW, CGFloat textH,
 // Order: track, band, tick, opaque fill and its inner edge, then the %. The fill is an opaque mix
 // so it covers the band and the part of the tick inside the bar; the pill caps stay visible.
 - (void)drawDarkMainBar:(TMWindow *)w verdict:(TMVerdict *)v state:(TMState)st color:(NSColor *)sc y:(CGFloat)barY width:(CGFloat)W neutral:(BOOL)neutral {
-    // Stale: no band, no tick. The fill matches the short bar (label at 18%).
+    // Stale: no band, no tick.
     if (neutral) st = TMStateUnknown;
     NSRect track = NSMakeRect(0, barY + 3, W, 20);
     fillRound(track, 7, trackColor());
@@ -1456,10 +1463,9 @@ static CGFloat percentOutsideX(CGFloat baseX, CGFloat textW, CGFloat textH,
     }
 
     NSString *pct = TMPct(raw);
-    BOOL inside = raw >= 16 && fillW > 0;
-    if (inside) {
-        NSDictionary *pctA = attrs(12, NSFontWeightBold, NSColor.labelColor, YES, NSLineBreakByClipping, NSTextAlignmentCenter);
-        NSSize psz = textSize(pct, pctA);
+    NSDictionary *pctA = attrs(12, NSFontWeightBold, NSColor.labelColor, YES, NSLineBreakByClipping, NSTextAlignmentCenter);
+    NSSize psz = textSize(pct, pctA);
+    if (TMPercentFitsInside(fillW, psz.width)) {
         CGFloat bw = ceil(psz.width) + 10, bh = MIN(16, psz.height + 4);
         CGFloat bx = fillW - 2 - bw;
         if (bx < 2) bx = 2;
@@ -1479,7 +1485,7 @@ static CGFloat percentOutsideX(CGFloat baseX, CGFloat textW, CGFloat textH,
 }
 
 - (void)drawMainBar:(TMWindow *)w verdict:(TMVerdict *)v state:(TMState)st color:(NSColor *)sc y:(CGFloat)barY width:(CGFloat)W neutral:(BOOL)neutral {
-    // Stale: no band, no tick. The fill matches the short bar (label at 45%).
+    // Stale: no band, no tick.
     if (neutral) st = TMStateUnknown;
     if (TMDrawingIsDark()) {
         [self drawDarkMainBar:w verdict:v state:st color:sc y:barY width:W neutral:neutral];
@@ -1512,8 +1518,7 @@ static CGFloat percentOutsideX(CGFloat baseX, CGFloat textW, CGFloat textH,
     NSString *pct = TMPct(raw);
     NSDictionary *pctA = attrs(12, NSFontWeightBold, NSColor.whiteColor, YES, NSLineBreakByClipping, NSTextAlignmentCenter);
     NSSize psz = textSize(pct, pctA);
-    BOOL inside = raw >= 16 && fillW > 0;
-    if (inside) {
+    if (TMPercentFitsInside(fillW, psz.width)) {
         CGFloat bw = ceil(psz.width) + 10, bh = MIN(16, psz.height + 4);
         CGFloat bx = fillW - 2 - bw;
         if (bx < 2) bx = 2;
@@ -1599,9 +1604,6 @@ static CGFloat percentOutsideX(CGFloat baseX, CGFloat textW, CGFloat textH,
         _cachedSamples = [TMSamples samplesForKey:p.key reset:w.resetAt period:w.period] ?: @[];
     _cachedFinals = [TMHistory finalsForKey:p.key] ?: @[];
 }
-
-// Inner rows of the details box, in content coordinates. Returns the content height (no padding).
-// Kimi's 5-hour window is the ring in the foot row. The details do not add a second note for it.
 
 // Sentences inside the details box. Returns the content height (no padding).
 // Kimi's 5-hour window stays the ring in the foot row. The provider note, if any, is last.
@@ -1944,7 +1946,7 @@ static NSButton *iconButton(NSString *symbol, NSString *tip) {
     CGFloat titleH = ceil(title.size.height);
     if (titleH < 20) titleH = 20;
     _title.frame = NSMakeRect(MARGIN, y + (24.0 - titleH) / 2.0, titleW, titleH);
-    // Refresh first, settings on the trailing edge (simulation: ↻ then ⚙︎).
+    // Refresh first, settings on the trailing edge (↻ then ⚙︎).
     _gear.frame = NSMakeRect(MARGIN + width - 24, y, 24, 24);
     _refresh.frame = NSMakeRect(NSMinX(_gear.frame) - 6 - 24, y, 24, 24);
     CGFloat metaX = showTitle ? NSMaxX(_title.frame) + 8 : MARGIN;
@@ -2002,7 +2004,7 @@ static NSAttributedString *letterTitle(NSArray<TMProvider *> *providers, double 
             NSForegroundColorAttributeName: stale ? NSColor.secondaryLabelColor
                 : (v ? TMStateColor(v.state) : NSColor.secondaryLabelColor) }]];
     }
-    if (strong) {
+    if (strong && cardShown(TMShowBoltKey)) {
         NSAttributedString *bolt = [[NSAttributedString alloc] initWithString:@"⚡︎ " attributes:@{
             NSFontAttributeName: font, NSForegroundColorAttributeName: NSColor.systemOrangeColor }];
         [s insertAttributedString:bolt atIndex:0];
@@ -2039,7 +2041,7 @@ static NSAttributedString *logoTitle(NSArray<TMProvider *> *providers, double to
         [s appendAttributedString:[[NSAttributedString alloc] initWithString:val attributes:@{
             NSFontAttributeName: numFont, NSForegroundColorAttributeName: col }]];
     }
-    if (strong) {
+    if (strong && cardShown(TMShowBoltKey)) {
         NSAttributedString *bolt = [[NSAttributedString alloc] initWithString:@"⚡︎" attributes:@{
             NSFontAttributeName: numFont, NSForegroundColorAttributeName: NSColor.systemOrangeColor }];
         [s insertAttributedString:spacer(8) atIndex:0];

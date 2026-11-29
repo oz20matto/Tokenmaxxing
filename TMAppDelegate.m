@@ -38,6 +38,7 @@ static NSString *enabledKey(NSString *k) { return [@"enabled." stringByAppending
                            kNotificationsKey: @YES,
                            TMShowTitleKey: @YES,
                            TMCardShowLogoKey: @YES, TMCardShowNameKey: @YES, TMCardShowPlanKey: @YES,
+                           TMShowBoltKey: @YES,
                            enabledKey(@"grok"): @YES, enabledKey(@"kimi"): @YES,
                            enabledKey(@"claude"): @YES, enabledKey(@"ollama"): @YES }];
     TMSetLanguage([d stringForKey:kLanguageKey]);
@@ -304,6 +305,9 @@ static NSString *enabledKey(NSString *k) { return [@"enabled." stringByAppending
         it.target = self; it.representedObject = o[0];
         it.state = [d boolForKey:o[0]] ? NSControlStateValueOn : NSControlStateValueOff;
     }
+    NSMenuItem *boltItem = [hs addItemWithTitle:TML(@"Bolt in menu bar") action:@selector(toggleCardHeader:) keyEquivalent:@""];
+    boltItem.target = self; boltItem.representedObject = TMShowBoltKey;
+    boltItem.state = [d boolForKey:TMShowBoltKey] ? NSControlStateValueOn : NSControlStateValueOff;
     header.submenu = hs;
 
     NSMenuItem *cc = [menu addItemWithTitle:TML(@"Connect Claude…") action:@selector(connectClaude:) keyEquivalent:@""];

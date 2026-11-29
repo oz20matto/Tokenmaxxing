@@ -4,6 +4,7 @@
 #import "../TMModel.h"
 #import "../TMReaders.h"
 #import "../TMLocale.h"
+#import "../TMViews.h"
 
 static NSString *tmFreshSupport(NSString *name) {
     NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:
@@ -576,9 +577,79 @@ int main(int argc, char **argv) {
             NSDictionary *b = [TMAlerts alertsForProviders:@[p, q] tolerance:10 now:now defaults:d2];
             NSDictionary *stored = [d2 dictionaryForKey:@"alerts.sent"];
             BOOL ok = [a isEqualToDictionary:@{@"claude": @[@"over"]}] && b.count == 0
-                && [stored[@"claude"][@"over"] boolValue] && stored[@"kimi"] == nil;
+                && [stored[@"claude|Week"][@"over"] boolValue] && stored[@"claude"] == nil
+                && stored[@"kimi"] == nil && stored[@"kimi|Week"] == nil;
             [d2 removePersistentDomainForName:suite];
             printf("%s alert record persists across a restart\n", ok ? "OK" : "FAIL");
+            if (!ok) return 1;
+        }
+        // Month's record stays when the primary becomes Week, and is still there on the way back.
+        // A legacy plain key is adopted once for the current primary, then the other window is its own.
+        {
+            NSString *suite = [NSString stringWithFormat:@"tm-logic-alerts-win-%d", (int)NSProcessInfo.processInfo.processIdentifier];
+            NSUserDefaults *d = [[NSUserDefaults alloc] initWithSuiteName:suite];
+            [d removePersistentDomainForName:suite];
+            NSDate *now = [NSDate dateWithTimeIntervalSince1970:1700000000];
+            NSTimeInterval monthP = 30 * 86400.0, weekP = 7 * 86400.0;
+            NSDate *monthReset = [now dateByAddingTimeInterval:20 * 86400];
+            NSDate *weekReset = [now dateByAddingTimeInterval:4 * 86400];
+            TMProvider *(^mk)(NSString *, double, NSDate *, NSTimeInterval) = ^(NSString *label, double used, NSDate *reset, NSTimeInterval period) {
+                TMProvider *p = [TMProvider new];
+                p.key = @"kimi";
+                p.fetchedAt = now;
+                p.windows = @[[TMWindow label:label used:used reset:reset period:period primary:YES]];
+                return p;
+            };
+            TMProvider *month = mk(@"Month", 90, monthReset, monthP);
+            TMProvider *week = mk(@"Week", 70, weekReset, weekP);
+            TMVerdict *mv = [TMVerdict verdictFor:month.primaryWindow now:now tolerance:10];
+            TMVerdict *wv = [TMVerdict verdictFor:week.primaryWindow now:now tolerance:10];
+            NSDictionary *other = @{ @"reset": @(weekReset.timeIntervalSince1970), @"period": @(weekP),
+                                     @"over": @YES, @"strong": @NO };
+            [d setObject:@{ @"grok|Week": other } forKey:@"alerts.sent"];
+            [d synchronize];
+            NSDictionary *a = [TMAlerts alertsForProviders:@[month] tolerance:10 now:now defaults:d];
+            NSDictionary *sent = [d dictionaryForKey:@"alerts.sent"];
+            BOOL fired = mv.state == TMStateOver && wv.state == TMStateOver
+                && [a[@"kimi"] isEqualToArray:@[@"over"]]
+                && [sent[@"kimi|Month"][@"over"] boolValue] && sent[@"kimi"] == nil
+                && [sent[@"grok|Week"][@"over"] boolValue];
+            NSDictionary *b = [TMAlerts alertsForProviders:@[week] tolerance:10 now:now defaults:d];
+            sent = [d dictionaryForKey:@"alerts.sent"];
+            BOOL switched = [b[@"kimi"] isEqualToArray:@[@"over"]]
+                && [sent[@"kimi|Week"][@"over"] boolValue]
+                && [sent[@"kimi|Month"][@"over"] boolValue]
+                && [sent[@"grok|Week"][@"over"] boolValue];
+            NSDictionary *c = [TMAlerts alertsForProviders:@[month] tolerance:10 now:now defaults:d];
+            sent = [d dictionaryForKey:@"alerts.sent"];
+            BOOL back = c.count == 0 && [sent[@"kimi|Month"][@"over"] boolValue]
+                && [sent[@"kimi|Week"][@"over"] boolValue] && sent[@"kimi"] == nil;
+
+            NSString *suiteL = [suite stringByAppendingString:@"-legacy"];
+            NSUserDefaults *dL = [[NSUserDefaults alloc] initWithSuiteName:suiteL];
+            [dL removePersistentDomainForName:suiteL];
+            NSDictionary *legacy = @{ @"reset": @(monthReset.timeIntervalSince1970), @"period": @(monthP),
+                                      @"over": @YES, @"strong": @NO };
+            [dL setObject:@{ @"kimi": legacy, @"grok|Week": other } forKey:@"alerts.sent"];
+            [dL synchronize];
+            NSDictionary *m1 = [TMAlerts alertsForProviders:@[month] tolerance:10 now:now defaults:dL];
+            NSDictionary *after = [dL dictionaryForKey:@"alerts.sent"];
+            BOOL adopted = m1.count == 0 && after[@"kimi"] == nil
+                && [after[@"kimi|Month"][@"over"] boolValue]
+                && [after[@"grok|Week"][@"over"] boolValue];
+            NSDictionary *m2 = [TMAlerts alertsForProviders:@[week] tolerance:10 now:now defaults:dL];
+            after = [dL dictionaryForKey:@"alerts.sent"];
+            BOOL own = [m2[@"kimi"] isEqualToArray:@[@"over"]]
+                && [after[@"kimi|Month"][@"over"] boolValue]
+                && [after[@"kimi|Week"][@"over"] boolValue]
+                && after[@"kimi"] == nil;
+            NSDictionary *m3 = [TMAlerts alertsForProviders:@[month] tolerance:10 now:now defaults:dL];
+            after = [dL dictionaryForKey:@"alerts.sent"];
+            BOOL still = m3.count == 0 && [after[@"kimi|Month"][@"over"] boolValue];
+            [d removePersistentDomainForName:suite];
+            [dL removePersistentDomainForName:suiteL];
+            BOOL ok = fired && switched && back && adopted && own && still;
+            printf("%s alert record per window\n", ok ? "OK" : "FAIL");
             if (!ok) return 1;
         }
         {
@@ -622,6 +693,16 @@ int main(int argc, char **argv) {
             printf("%s italian percent article: %s | %s | %s | %s | %s | %s\n", ok ? "OK" : "FAIL",
                    used8.UTF8String, at80.UTF8String, under15.UTF8String, used0.UTF8String,
                    used105.UTF8String, used85.UTF8String);
+            if (!ok) return 1;
+        }
+        {
+            BOOL fits = TMPercentFitsInside(40, 20);
+            BOOL tight = !TMPercentFitsInside(30, 20);
+            BOOL edge = TMPercentFitsInside(ceil(20) + 10 + 4, 20);
+            BOOL zero = !TMPercentFitsInside(0, 20);
+            BOOL neg = !TMPercentFitsInside(-8, 12);
+            BOOL ok = fits && tight && edge && zero && neg;
+            printf("%s percent fits inside the fill\n", ok ? "OK" : "FAIL");
             if (!ok) return 1;
         }
         printf("OK\n");

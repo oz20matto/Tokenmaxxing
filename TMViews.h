@@ -17,7 +17,10 @@ extern NSString *const TMCardShowLogoKey;
 extern NSString *const TMCardShowNameKey;
 extern NSString *const TMCardShowPlanKey;
 
-// One subscription card (Proposta C). Closed card: logo, plan, quota pill, bar, countdown.
+// Menu-bar ⚡︎. Defaults to YES. NO hides it in both the letter and the logo title.
+extern NSString *const TMShowBoltKey;
+
+// One subscription card. Closed card: logo, plan, quota pill, bar, countdown.
 // A click opens the details under the last timer. Only one card is open.
 @interface TMCardView : NSView
 @property (strong) TMProvider *provider;
@@ -41,3 +44,7 @@ extern NSString *const TMCardShowPlanKey;
 
 // Menu bar title. "letter" is the plain initial; any other value (including unset) uses logos.
 NSAttributedString *TMStatusTitle(NSArray<TMProvider *> *providers, double tol, NSDate *now);
+
+// YES when the percent chip fits in the fill: ceil(textW) + 10, plus 2pt on each side.
+// Both bars place the % in that slot. A zero or non-positive fill does not fit.
+BOOL TMPercentFitsInside(CGFloat fillW, CGFloat textW);

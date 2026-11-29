@@ -44,7 +44,7 @@ rsync -a --delete Resources/ "$RES/"
 if [ "$1" = "--harness" ]; then
   mkdir -p tools/bin
   clang "${FLAGS[@]}" -framework Cocoa -framework Security -framework LocalAuthentication -framework CoreText -o tools/bin/harness tools/harness.m TMModel.m TMReaders.m TMViews.m TMLocale.m
-  clang "${FLAGS[@]}" -framework Foundation -framework Security -framework LocalAuthentication -o tools/bin/test-logic tools/test-logic.m TMModel.m TMReaders.m TMLocale.m
+  clang "${FLAGS[@]}" -framework Cocoa -framework Security -framework LocalAuthentication -framework CoreText -o tools/bin/test-logic tools/test-logic.m TMModel.m TMReaders.m TMViews.m TMLocale.m
   echo "tools in tools/bin"
 fi
 

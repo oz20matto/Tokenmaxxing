@@ -93,14 +93,19 @@ void TMSetSupportDirectoryOverride(NSString *path);
 + (TMSample *)parseLine:(NSString *)line key:(NSString *)key;
 @end
 
-// Which alerts to send now for one provider. `record` is the stored entry for this key
-// (nil = nothing sent yet); on return *outRecord is the entry to store (may equal record).
-// Returns @[] / @[@"over"] / @[@"strong"].
+// Which alerts to send now for one provider. `record` is the stored entry for this provider
+// and window (nil = nothing sent yet); on return *outRecord is the entry to store (may equal record).
+// Returns @[] / @[@"over"] / @[@"strong"]. One notice per kind per period per window.
 @interface TMAlerts : NSObject
 + (NSArray<NSString *> *)alertsForProvider:(TMProvider *)p verdict:(TMVerdict *)v now:(NSDate *)now
                                     record:(NSDictionary *)record newRecord:(NSDictionary **)outRecord;
 // Reads "alerts.sent" from `defaults`, decides for every provider and writes the updated record
-// back before returning, so a denied or failed delivery is never retried. Returns key → kinds.
+// back before returning, so a denied or failed delivery is never retried. Returns provider key → kinds.
+// The record is stored under "<key>|<window label>". A legacy entry under the plain key is read once
+// as the current primary's record, then kept under that window key; other entries stay.
+// The read-decide-write holds an exclusive flock on alerts.lock in the support directory
+// (~/Library/Application Support/Tokenmaxxing) and re-reads defaults from disk inside the lock.
+// If the lock cannot be opened, the decision still runs. The lock is not held across delivery.
 + (NSDictionary<NSString *, NSArray<NSString *> *> *)alertsForProviders:(NSArray<TMProvider *> *)ps
                                                              tolerance:(double)tol now:(NSDate *)now
                                                               defaults:(NSUserDefaults *)defaults;
