@@ -76,7 +76,10 @@ int main(int argc, char **argv) {
     if (sampleMode && !getenv("TM_HARNESS_ISOLATED")) {
         char home[] = "/tmp/tm-harness-XXXXXX";
         if (!mkdtemp(home)) { perror("mkdtemp"); return 1; }
-        if (setenv("CFFIXED_USER_HOME", home, 1) || setenv("TM_HARNESS_ISOLATED", "1", 1)) {
+        // exec keeps the PID: the owner marker proves this run created `home`, so only it is removed.
+        char owner[32]; snprintf(owner, sizeof owner, "%d", (int)getpid());
+        if (setenv("CFFIXED_USER_HOME", home, 1) || setenv("TM_HARNESS_ISOLATED", "1", 1)
+            || setenv("TM_HARNESS_OWNER", owner, 1)) {
             perror("setenv"); rmdir(home); return 1;
         }
         execvp(argv[0], argv);
@@ -173,8 +176,9 @@ int main(int argc, char **argv) {
         }
         printf("PNG in %s\n", out.UTF8String);
         if (sampleSupport) [NSFileManager.defaultManager removeItemAtPath:sampleSupport error:nil];
-        const char *home = getenv("CFFIXED_USER_HOME");
-        if (!live && home && strncmp(home, "/tmp/tm-harness-", sizeof("/tmp/tm-harness-") - 1) == 0)
+        const char *home = getenv("CFFIXED_USER_HOME"), *owner = getenv("TM_HARNESS_OWNER");
+        if (!live && home && owner && atoi(owner) == (int)getpid()
+            && strncmp(home, "/tmp/tm-harness-", sizeof("/tmp/tm-harness-") - 1) == 0)
             [NSFileManager.defaultManager removeItemAtPath:@(home) error:nil];
     }
     return 0;
