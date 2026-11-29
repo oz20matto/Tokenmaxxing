@@ -796,11 +796,16 @@ static void alertsSyncDisk(NSUserDefaults *d) {
         BOOL labeled = w.label.length && ![slot isEqualToString:p.key];
         id raw = sent[slot];
         BOOL adoptLegacy = NO;
-        if (labeled && ![raw isKindOfClass:NSDictionary.class] && [sent[p.key] isKindOfClass:NSDictionary.class]) {
-            raw = sent[p.key];
+        // The old plain-key record goes to the first window whose period matches it (same quarter-period
+        // tolerance as the record itself). A Month record is not given to Week: it waits for Month.
+        NSDictionary *legacy = labeled && [sent[p.key] isKindOfClass:NSDictionary.class] ? sent[p.key] : nil;
+        NSNumber *lp = [legacy[@"period"] isKindOfClass:NSNumber.class] ? legacy[@"period"] : nil;
+        if (legacy && ![raw isKindOfClass:NSDictionary.class] && lp && w.period > 0
+            && fabs(lp.doubleValue - w.period) <= w.period * 0.25) {
+            raw = legacy;
             adoptLegacy = YES;
+            [next removeObjectForKey:p.key];
         }
-        if (labeled && next[p.key]) { [next removeObjectForKey:p.key]; changed = YES; }
         TMVerdict *v = w ? [TMVerdict verdictFor:w now:now tolerance:tol] : nil;
         NSDictionary *rec = [raw isKindOfClass:NSDictionary.class] ? raw : nil;
         NSDictionary *fresh = nil;

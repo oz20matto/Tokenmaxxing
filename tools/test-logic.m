@@ -646,9 +646,24 @@ int main(int argc, char **argv) {
             NSDictionary *m3 = [TMAlerts alertsForProviders:@[month] tolerance:10 now:now defaults:dL];
             after = [dL dictionaryForKey:@"alerts.sent"];
             BOOL still = m3.count == 0 && [after[@"kimi|Month"][@"over"] boolValue];
+            // Legacy Month record, first read after the update shows Week: Week does not take it,
+            // Month still finds it later (no second "over" for the same Month period).
+            NSString *suiteW = [suite stringByAppendingString:@"-legacy-week"];
+            NSUserDefaults *dW = [[NSUserDefaults alloc] initWithSuiteName:suiteW];
+            [dW removePersistentDomainForName:suiteW];
+            [dW setObject:@{ @"kimi": legacy } forKey:@"alerts.sent"];
+            [dW synchronize];
+            NSDictionary *w1 = [TMAlerts alertsForProviders:@[week] tolerance:10 now:now defaults:dW];
+            NSDictionary *aw = [dW dictionaryForKey:@"alerts.sent"];
+            BOOL weekOwn = [w1[@"kimi"] isEqualToArray:@[@"over"]] && [aw[@"kimi|Week"][@"over"] boolValue]
+                && [aw[@"kimi"][@"over"] boolValue];
+            NSDictionary *w2 = [TMAlerts alertsForProviders:@[month] tolerance:10 now:now defaults:dW];
+            aw = [dW dictionaryForKey:@"alerts.sent"];
+            BOOL monthLater = w2.count == 0 && [aw[@"kimi|Month"][@"over"] boolValue] && aw[@"kimi"] == nil;
+            [dW removePersistentDomainForName:suiteW];
             [d removePersistentDomainForName:suite];
             [dL removePersistentDomainForName:suiteL];
-            BOOL ok = fired && switched && back && adopted && own && still;
+            BOOL ok = fired && switched && back && adopted && own && still && weekOwn && monthLater;
             printf("%s alert record per window\n", ok ? "OK" : "FAIL");
             if (!ok) return 1;
         }
