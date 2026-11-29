@@ -101,8 +101,8 @@ void TMSetSupportDirectoryOverride(NSString *path);
                                     record:(NSDictionary *)record newRecord:(NSDictionary **)outRecord;
 // Reads "alerts.sent" from `defaults`, decides for every provider and writes the updated record
 // back before returning, so a denied or failed delivery is never retried. Returns provider key → kinds.
-// The record is stored under "<key>|<window label>". A legacy entry under the plain key is read once
-// as the current primary's record, then kept under that window key; other entries stay.
+// The record is stored under "<key>|<window label>". A legacy entry under the plain key is adopted
+// by the first window whose period matches it (±25%), then kept under that window key; until then it stays.
 // The read-decide-write holds an exclusive flock on alerts.lock in the support directory
 // (~/Library/Application Support/Tokenmaxxing) and re-reads defaults from disk inside the lock.
 // If the lock cannot be opened, the decision still runs. The lock is not held across delivery.

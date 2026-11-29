@@ -101,7 +101,7 @@ These reads do not spend quota, with one exception. Every time Claude Code start
 
 No telemetry. Grok, Kimi, and Claude are read through their own command-line tools, and Ollama is read from the local server. The app itself calls the network only for the optional Claude keychain fallback, and for an Ollama server you point it to with `ollamaURL`.
 
-**Claude.** The usual source is the `claude` TUI: the app reads `/usage` from it. The plan is read from `~/.claude.json` (`oauthAccount`) unless it is set by hand. That start is what sends the one-token message above. Optional fallback: ⚙︎ → Connect Claude… reads "Claude Code-credentials" from the keychain once. macOS may ask. The access token, its expiry, and the plan name stay in memory until the token expires. The app never refreshes the token and never writes to the keychain. Later automatic reads do not touch the keychain. When the login has expired, open `claude` once so it renews its own login, then choose Connect Claude… again. Tokens are not written to disk or to logs.
+**Claude.** The usual source is the `claude` TUI: the app reads `/usage` from it. That start is what sends the one-token message above. The plan is read from `~/.claude.json` (`oauthAccount`) unless it is set by hand. Optional fallback: ⚙︎ → Connect Claude… reads "Claude Code-credentials" from the keychain once. macOS may ask. The access token, its expiry, and the plan name stay in memory until the token expires. The app never refreshes the token and never writes to the keychain. Later automatic reads do not touch the keychain. When the login has expired, open `claude` once so it renews its own login, then choose Connect Claude… again. Tokens are not written to disk or to logs.
 
 **Kimi.** The CLI does not show the plan. Set it from ⚙︎ → Set the Kimi plan….
 
@@ -164,7 +164,7 @@ English is the base language. Italian is included. The app follows the system la
 
 ⚙︎ → Subscriptions shown turns each card on or off.
 
-⚙︎ → Notifications is on by default: one macOS notification when a subscription enters overmaxing, and one when the last hours still have a lot of quota left, each once per period.
+⚙︎ → Notifications is on by default: one macOS notification when a subscription enters overmaxing, and one when the last hours still have a lot of quota left, each once per period of each window.
 
 `~/Library/Application Support/Tokenmaxxing/` holds `history.json` (the closing value of each period, used for plan advice), monthly `samples-YYYY-MM.csv` files (one sample per successful read, kept for the current month and the two before it), and, if you create it, `plans.json`.
 
