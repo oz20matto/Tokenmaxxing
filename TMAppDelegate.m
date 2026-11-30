@@ -144,6 +144,7 @@ static NSString *enabledKey(NSString *k) { return [@"enabled." stringByAppending
     NSDate *now = [NSDate date];
     NSArray *ps = [self shownProviders];
     self.item.button.attributedTitle = TMStatusTitle(ps, tol, now);
+    [TMStatus writeProviders:ps tolerance:tol now:now];
     if (self.popover.isShown) [self layoutPanel];
     if ([NSUserDefaults.standardUserDefaults boolForKey:kNotificationsKey])
         [self evaluateAlerts:ps tolerance:tol now:now];

@@ -111,6 +111,18 @@ void TMSetSupportDirectoryOverride(NSString *path);
                                                               defaults:(NSUserDefaults *)defaults;
 @end
 
+@interface TMStatus : NSObject
+// The snapshot the app writes (no verdicts, no credentials). `now` becomes generatedAt.
++ (NSDictionary *)snapshotForProviders:(NSArray<TMProvider *> *)ps tolerance:(double)tol now:(NSDate *)now;
+// Writes status.json in the support directory when the content (without generatedAt) changed since the
+// last write of this process, or the last write is older than 5 minutes. Atomic, 0600.
++ (void)writeProviders:(NSArray<TMProvider *> *)ps tolerance:(double)tol now:(NSDate *)now;
+// Providers rebuilt from a snapshot; nil when it is not a valid version-1 snapshot.
++ (NSArray<TMProvider *> *)providersFromSnapshot:(NSDictionary *)snap;
+// The --json document: the snapshot plus now, age, appRunning, and per provider stale and verdict at `now`.
++ (NSDictionary *)reportFromSnapshot:(NSDictionary *)snap now:(NSDate *)now;
+@end
+
 // Formatting in the current UI language.
 NSString *TMPct(double v);                 // "4.5%" / "4,5%"
 // Lead before TMPct. Italian rewrites a trailing "il "/"al " to match the number

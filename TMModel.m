@@ -830,3 +830,252 @@ static void alertsSyncDisk(NSUserDefaults *d) {
 }
 
 @end
+
+#pragma mark - Status snapshot
+
+static const NSJSONWritingOptions kTMStatusJSON = NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys;
+
+static id statusNum(double v) {
+    return isfinite(v) ? @(v) : [NSNull null];
+}
+
+static id statusEpoch(NSDate *d) {
+    if (![d isKindOfClass:NSDate.class]) return [NSNull null];
+    NSTimeInterval t = d.timeIntervalSince1970;
+    if (!isfinite(t)) return [NSNull null];
+    return @(llround(t));
+}
+
+static id statusString(NSString *s) {
+    return [s isKindOfClass:NSString.class] ? s : [NSNull null];
+}
+
+static NSNumber *statusFinite(id v) {
+    if (![v isKindOfClass:NSNumber.class]) return nil;
+    return isfinite([v doubleValue]) ? v : nil;
+}
+
+// JSON tokens. TMStateName is the localized UI word, not this.
+static NSString *statusState(TMState s) {
+    switch (s) {
+        case TMStateUnder: return @"under";
+        case TMStateOk:    return @"ok";
+        case TMStateOver:  return @"over";
+        default:           return @"unknown";
+    }
+}
+
+static NSDictionary *statusWindowJSON(TMWindow *w) {
+    return @{
+        @"label": statusString(w.label),
+        @"used": statusNum(w.used),
+        @"resetAt": statusEpoch(w.resetAt),
+        @"period": statusNum(w.period),
+        @"primary": [NSNumber numberWithBool:w.primary],
+    };
+}
+
+// An unknown verdict computed nothing: its numbers are null, not zeros.
+static NSDictionary *statusVerdictJSON(TMVerdict *v) {
+    BOOL known = v.state != TMStateUnknown;
+    NSNull *nul = [NSNull null];
+    if (!known) return @{
+        @"state": statusState(v.state), @"strong": @NO, @"used": statusNum(v.used),
+        @"expected": nul, @"lo": nul, @"hi": nul, @"elapsed": nul, @"timeLeft": nul,
+        @"perDay": nul, @"perHour": nul, @"projected": nul, @"waste": nul, @"exhaustAt": nul,
+        @"headline": statusString(v.headline), @"detail": statusString(v.detail),
+    };
+    return @{
+        @"state": statusState(v.state),
+        @"strong": [NSNumber numberWithBool:v.strong],
+        @"used": statusNum(v.used),
+        @"expected": statusNum(v.expected),
+        @"lo": statusNum(v.lo),
+        @"hi": statusNum(v.hi),
+        @"elapsed": statusNum(v.elapsed),
+        @"timeLeft": statusNum(v.timeLeft),
+        @"perDay": statusNum(v.perDay),
+        @"perHour": statusNum(v.perHour),
+        @"projected": statusNum(v.projected),
+        @"waste": isnan(v.projected) ? nul : statusNum(v.waste),
+        @"exhaustAt": v.exhaustAt ? statusEpoch(v.exhaustAt) : [NSNull null],
+        @"headline": statusString(v.headline),
+        @"detail": statusString(v.detail),
+    };
+}
+
+static NSDictionary *statusProviderJSON(TMProvider *p, NSDate *now, double tol, BOOL withVerdict) {
+    NSMutableArray *windows = [NSMutableArray array];
+    for (id item in p.windows)
+        if ([item isKindOfClass:TMWindow.class]) [windows addObject:statusWindowJSON(item)];
+    NSMutableDictionary *d = [@{
+        @"key": statusString(p.key),
+        @"name": statusString(p.name),
+        @"plan": statusString(p.plan),
+        @"fetchedAt": statusEpoch(p.fetchedAt),
+        @"error": statusString(p.error),
+        @"warning": statusString(p.warning),
+        @"windows": windows,
+    } mutableCopy];
+    if (withVerdict) {
+        // No read time means nothing proves the numbers are current.
+        d[@"stale"] = [NSNumber numberWithBool:[p isStaleAt:now] || !p.fetchedAt];
+        TMWindow *w = p.primaryWindow;
+        d[@"verdict"] = w ? statusVerdictJSON([TMVerdict verdictFor:w now:now tolerance:tol]) : [NSNull null];
+    }
+    return d;
+}
+
+// `used` must be a finite number: missing, null or any other type drops the window, never 0%.
+static TMWindow *statusWindowFromJSON(NSDictionary *d) {
+    NSNumber *usedN = statusFinite(d[@"used"]);
+    if (!usedN) return nil;
+    double used = usedN.doubleValue;
+    TMWindow *w = [TMWindow new];
+    w.label = [d[@"label"] isKindOfClass:NSString.class] ? d[@"label"] : nil;
+    w.used = used;
+    NSNumber *reset = statusFinite(d[@"resetAt"]);
+    if (reset) w.resetAt = [NSDate dateWithTimeIntervalSince1970:reset.doubleValue];
+    NSNumber *period = statusFinite(d[@"period"]);
+    if (period) w.period = period.doubleValue;
+    id primary = d[@"primary"];
+    w.primary = [primary isKindOfClass:NSNumber.class] && [(NSNumber *)primary boolValue];
+    return w;
+}
+
+static TMProvider *statusProviderFromJSON(id item) {
+    if (![item isKindOfClass:NSDictionary.class]) return nil;
+    NSDictionary *d = item;
+    TMProvider *p = [TMProvider new];
+    p.key = [d[@"key"] isKindOfClass:NSString.class] ? d[@"key"] : nil;
+    p.name = [d[@"name"] isKindOfClass:NSString.class] ? d[@"name"] : nil;
+    p.plan = [d[@"plan"] isKindOfClass:NSString.class] ? d[@"plan"] : nil;
+    p.error = [d[@"error"] isKindOfClass:NSString.class] ? d[@"error"] : nil;
+    p.warning = [d[@"warning"] isKindOfClass:NSString.class] ? d[@"warning"] : nil;
+    NSNumber *fetched = statusFinite(d[@"fetchedAt"]);
+    if (fetched) p.fetchedAt = [NSDate dateWithTimeIntervalSince1970:fetched.doubleValue];
+    NSMutableArray *windows = [NSMutableArray array];
+    id raw = d[@"windows"];
+    if ([raw isKindOfClass:NSArray.class]) {
+        for (id w in (NSArray *)raw) {
+            if (![w isKindOfClass:NSDictionary.class]) continue;
+            TMWindow *win = statusWindowFromJSON(w);
+            if (win) [windows addObject:win];
+        }
+    }
+    p.windows = windows;
+    return p;
+}
+
+@implementation TMStatus
+
++ (NSDictionary *)snapshotForProviders:(NSArray<TMProvider *> *)ps tolerance:(double)tol now:(NSDate *)now {
+    NSMutableArray *out = [NSMutableArray array];
+    for (id item in ps)
+        if ([item isKindOfClass:TMProvider.class]) [out addObject:statusProviderJSON(item, nil, 0, NO)];
+    return @{
+        @"version": @1,
+        @"generatedAt": statusEpoch(now),
+        @"tolerance": statusNum(tol),
+        @"providers": out,
+    };
+}
+
++ (NSArray<TMProvider *> *)providersFromSnapshot:(NSDictionary *)snap {
+    if (![snap isKindOfClass:NSDictionary.class]) return nil;
+    NSNumber *ver = statusFinite(snap[@"version"]);
+    if (!ver || ver.doubleValue != 1.0) return nil;
+    id raw = snap[@"providers"];
+    if (![raw isKindOfClass:NSArray.class]) return nil;
+    NSMutableArray *out = [NSMutableArray array];
+    for (id item in (NSArray *)raw) {
+        TMProvider *p = statusProviderFromJSON(item);
+        if (p) [out addObject:p];
+    }
+    return out;
+}
+
++ (NSDictionary *)reportFromSnapshot:(NSDictionary *)snap now:(NSDate *)now {
+    NSArray<TMProvider *> *ps = [self providersFromSnapshot:snap];
+    if (!ps) return nil;
+    NSNumber *gen = statusFinite([snap isKindOfClass:NSDictionary.class] ? snap[@"generatedAt"] : nil);
+    NSNumber *tolN = statusFinite(snap[@"tolerance"]);
+    long long genS = gen ? llround(gen.doubleValue) : 0;
+    long long nowS = [now isKindOfClass:NSDate.class] ? llround(now.timeIntervalSince1970) : 0;
+    long long age = nowS - genS;
+    double tol = tolN ? tolN.doubleValue : 0;
+    NSMutableArray *out = [NSMutableArray array];
+    for (TMProvider *p in ps) [out addObject:statusProviderJSON(p, now, tol, YES)];
+    return @{
+        @"version": @1,
+        @"generatedAt": gen ? @(genS) : [NSNull null],
+        @"tolerance": tolN ? @(tol) : [NSNull null],
+        @"now": @(nowS),
+        @"age": @(age),
+        @"appRunning": [NSNumber numberWithBool:age <= 600],
+        @"providers": out,
+    };
+}
+
+// Compared bytes omit generatedAt, which changes on every call. A quiet app still rewrites after
+// five minutes so a reader can see the process is alive. The clock is `now`, not the wall clock.
++ (void)writeProviders:(NSArray<TMProvider *> *)ps tolerance:(double)tol now:(NSDate *)now {
+    static NSData *lastBody;
+    static NSTimeInterval lastAt;
+    static NSMutableDictionary *lastByKey;   // provider entries last written, by key
+    NSString *dir = [TMPlanAdvisor supportDirectory];
+    NSString *path = [dir stringByAppendingPathComponent:@"status.json"];
+    if (!lastByKey) {
+        // First call of this process: start from the file a previous run left.
+        lastByKey = [NSMutableDictionary dictionary];
+        NSData *old = [NSData dataWithContentsOfFile:path];
+        id doc = old ? [NSJSONSerialization JSONObjectWithData:old options:0 error:nil] : nil;
+        id list = [doc isKindOfClass:NSDictionary.class] && [self providersFromSnapshot:doc] ? doc[@"providers"] : nil;
+        for (id e in list)
+            if ([e isKindOfClass:NSDictionary.class] && [e[@"key"] isKindOfClass:NSString.class]) lastByKey[e[@"key"]] = e;
+    }
+    NSMutableDictionary *snap = [[self snapshotForProviders:ps tolerance:tol now:now] mutableCopy];
+    // A provider not read yet in this run ("Reading…") keeps the entry written before, if any.
+    NSMutableArray *entries = [snap[@"providers"] mutableCopy];
+    NSUInteger i = 0;
+    for (id p in ps) {
+        if (![p isKindOfClass:TMProvider.class]) continue;
+        TMProvider *tp = p;
+        NSDictionary *prev = tp.key ? lastByKey[tp.key] : nil;
+        if (!tp.fetchedAt && prev && i < entries.count) entries[i] = prev;
+        i++;
+    }
+    snap[@"providers"] = entries;
+    NSMutableDictionary *body = [snap mutableCopy];
+    [body removeObjectForKey:@"generatedAt"];
+    NSData *bodyData = [NSJSONSerialization dataWithJSONObject:body options:kTMStatusJSON error:nil];
+    if (!bodyData) return;
+    NSTimeInterval at = [now isKindOfClass:NSDate.class] ? now.timeIntervalSince1970 : 0;
+    if (lastBody && [lastBody isEqualToData:bodyData] && (at - lastAt) <= 5 * 60) return;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:snap options:kTMStatusJSON error:nil];
+    if (!data) return;
+    // Never write before the first read: the placeholders ("Reading…") would replace the last good file.
+    BOOL anyRead = NO;
+    for (id p in ps) if ([p isKindOfClass:TMProvider.class] && [(TMProvider *)p fetchedAt]) anyRead = YES;
+    if (!anyRead) return;
+    // mkstemp creates the file 0600, so it is never readable by others, then rename is atomic.
+    char tmpl[PATH_MAX];
+    if (snprintf(tmpl, sizeof tmpl, "%s/.status.json.XXXXXX", dir.fileSystemRepresentation) >= (int)sizeof tmpl) return;
+    int fd = mkstemp(tmpl);
+    if (fd < 0) return;
+    const uint8_t *b = data.bytes; size_t left = data.length; BOOL ok = YES;
+    while (left > 0) {
+        ssize_t n = write(fd, b, left);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) { ok = NO; break; }
+        b += n; left -= (size_t)n;
+    }
+    if (close(fd) != 0) ok = NO;
+    if (!ok || rename(tmpl, path.fileSystemRepresentation) != 0) { unlink(tmpl); return; }
+    lastBody = bodyData;
+    lastAt = at;
+    for (NSDictionary *e in entries)
+        if ([e[@"key"] isKindOfClass:NSString.class]) lastByKey[e[@"key"]] = e;
+}
+
+@end

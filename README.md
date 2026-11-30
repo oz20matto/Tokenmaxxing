@@ -166,7 +166,17 @@ English is the base language. Italian is included. The app follows the system la
 
 ⚙︎ → Notifications is on by default: one macOS notification when a subscription enters overmaxing, and one when the last hours still have a lot of quota left, each once per period of each window.
 
-`~/Library/Application Support/Tokenmaxxing/` holds `history.json` (the closing value of each period, used for plan advice), monthly `samples-YYYY-MM.csv` files (one sample per successful read, kept for the current month and the two before it), and, if you create it, `plans.json`.
+`~/Library/Application Support/Tokenmaxxing/` holds `history.json` (the closing value of each period, used for plan advice), monthly `samples-YYYY-MM.csv` files (one sample per successful read, kept for the current month and the two before it), `status.json` (the latest quotas, written while the app is running), and, if you create it, `plans.json`.
+
+## Command line
+
+```bash
+Tokenmaxxing.app/Contents/MacOS/Tokenmaxxing --json
+```
+
+Prints the latest quotas as JSON and exits. It does not open a window and does not read the subscriptions again: it uses `status.json`, recomputes each verdict at the current time, and says how old the file is.
+
+The file holds `version`, `generatedAt`, `tolerance`, and `providers` (`key`, `name`, `plan`, `fetchedAt`, `error`, `warning`, `windows` with `label`, `used`, `resetAt`, `period`, `primary`). The command adds `now`, `age`, `appRunning`, and, on each provider, `stale` and `verdict` (`state`, `strong`, `used`, `expected`, `lo`, `hi`, `elapsed`, `timeLeft`, `perDay`, `perHour`, `projected`, `waste`, `exhaustAt`, `headline`, `detail`). `verdict` is null when that provider has no window. Dates are Unix seconds. `headline` and `detail` are always English; `error` and `warning` are in the app's language. With state `unknown` the verdict numbers are null. `stale` is true when the last read failed, is older than 2 hours, or has no time. A provider turned off in the app is not in the file; one not read yet since the app started keeps its previous entry. A missing or invalid file prints `{"error": "..."}` and exits with status 1.
 
 ## Development
 

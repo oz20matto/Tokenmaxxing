@@ -31,6 +31,11 @@ static long long tmMidMonth(void) {
     return llround([cal dateFromComponents:c].timeIntervalSince1970);
 }
 
+static BOOL tmSameKeys(id obj, NSArray<NSString *> *keys) {
+    if (![obj isKindOfClass:NSDictionary.class]) return NO;
+    return [[NSSet setWithArray:((NSDictionary *)obj).allKeys] isEqualToSet:[NSSet setWithArray:keys]];
+}
+
 static TMProvider *tmProv(NSString *key, double used, NSDate *reset, NSTimeInterval period, NSDate *at, NSString *error) {
     TMProvider *p = [TMProvider new];
     p.key = key;
@@ -675,6 +680,229 @@ int main(int argc, char **argv) {
                 && [over isEqualToString:@"Grok · Overmaxing"]
                 && [push isEqualToString:(it ? @"Grok · spingi forte" : @"Grok · push hard")];
             printf("%s alert strings\n", ok ? "OK" : "FAIL");
+            if (!ok) return 1;
+        }
+        // status.json: raw windows round-trip; `note` stays out of the file.
+        {
+            NSDate *now = [NSDate dateWithTimeIntervalSince1970:1700000000];
+            TMProvider *p = [TMProvider new];
+            p.key = @"grok";
+            p.name = @"Grok";
+            p.plan = @"SuperGrok";
+            p.note = @"kimi/code split";
+            p.warning = @"Renew the login";
+            p.fetchedAt = now;
+            p.windows = @[
+                [TMWindow label:@"Week" used:56 reset:[NSDate dateWithTimeIntervalSince1970:1700604800] period:604800 primary:YES],
+                [TMWindow label:@"5 hours" used:12.5 reset:[NSDate dateWithTimeIntervalSince1970:1700018000] period:18000 primary:NO],
+            ];
+            NSDictionary *snap = [TMStatus snapshotForProviders:@[p] tolerance:10 now:now];
+            NSData *data = [NSJSONSerialization dataWithJSONObject:snap options:0 error:nil];
+            NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+            NSDictionary *back = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+            NSArray *ps = [TMStatus providersFromSnapshot:back];
+            TMProvider *q = ps.firstObject;
+            TMWindow *a = q.windows.firstObject, *b = q.windows.count > 1 ? q.windows[1] : nil;
+            BOOL same = ps.count == 1 && q.note == nil && q.error == nil
+                && [q.key isEqualToString:@"grok"] && [q.name isEqualToString:@"Grok"]
+                && [q.plan isEqualToString:@"SuperGrok"] && [q.warning isEqualToString:@"Renew the login"]
+                && fabs(q.fetchedAt.timeIntervalSince1970 - 1700000000) < 0.001
+                && q.windows.count == 2
+                && [a.label isEqualToString:@"Week"] && fabs(a.used - 56) < 0.001 && a.primary
+                && fabs(a.resetAt.timeIntervalSince1970 - 1700604800) < 0.001 && fabs(a.period - 604800) < 0.001
+                && [b.label isEqualToString:@"5 hours"] && fabs(b.used - 12.5) < 0.001 && !b.primary
+                && fabs(b.resetAt.timeIntervalSince1970 - 1700018000) < 0.001 && fabs(b.period - 18000) < 0.001
+                && [snap[@"version"] isEqual:@1] && llround([snap[@"generatedAt"] doubleValue]) == 1700000000
+                && fabs([snap[@"tolerance"] doubleValue] - 10) < 0.001
+                && text && ![text containsString:@"kimi/code split"]
+                && [snap[@"providers"][0][@"error"] isKindOfClass:NSNull.class];
+            printf("%s status snapshot round-trip\n", same ? "OK" : "FAIL");
+            if (!same) return 1;
+            NSDictionary *prov = [snap[@"providers"] isKindOfClass:NSArray.class] ? snap[@"providers"][0] : nil;
+            NSArray *ws = [prov[@"windows"] isKindOfClass:NSArray.class] ? prov[@"windows"] : nil;
+            BOOL keys = tmSameKeys(snap, @[@"generatedAt", @"providers", @"tolerance", @"version"])
+                && tmSameKeys(prov, @[@"error", @"fetchedAt", @"key", @"name", @"plan", @"warning", @"windows"])
+                && ws.count == 2
+                && tmSameKeys(ws[0], @[@"label", @"period", @"primary", @"resetAt", @"used"])
+                && tmSameKeys(ws[1], @[@"label", @"period", @"primary", @"resetAt", @"used"])
+                && ws[0][@"primary"] == (id)kCFBooleanTrue && ws[1][@"primary"] == (id)kCFBooleanFalse;
+            printf("%s status snapshot keys\n", keys ? "OK" : "FAIL");
+            if (!keys) return 1;
+        }
+        // Three hours later the read is stale and the app counts as stopped; a minute later it does not.
+        // used 58 sits inside ±10 and outside ±5, so the verdict only matches if tolerance is read back.
+        {
+            NSDate *gen = [NSDate dateWithTimeIntervalSince1970:1700000000];
+            NSTimeInterval period = 7 * 86400.0;
+            TMProvider *p = [TMProvider new];
+            p.key = @"grok";
+            p.name = @"Grok";
+            p.plan = @"SuperGrok";
+            p.fetchedAt = gen;
+            p.windows = @[
+                [TMWindow label:@"5 hours" used:10 reset:[gen dateByAddingTimeInterval:18000] period:18000 primary:NO],
+                [TMWindow label:@"Week" used:58 reset:[gen dateByAddingTimeInterval:period / 2] period:period primary:YES],
+            ];
+            NSDictionary *snap = [TMStatus snapshotForProviders:@[p] tolerance:5 now:gen];
+            NSDictionary *old = [TMStatus reportFromSnapshot:snap now:[gen dateByAddingTimeInterval:3 * 3600]];
+            NSDate *soon = [gen dateByAddingTimeInterval:60];
+            NSDictionary *fresh = [TMStatus reportFromSnapshot:snap now:soon];
+            TMVerdict *v = [TMVerdict verdictFor:p.primaryWindow now:soon tolerance:5];
+            NSString *want = @"unknown";
+            switch (v.state) {
+                case TMStateUnder: want = @"under"; break;
+                case TMStateOk:    want = @"ok"; break;
+                case TMStateOver:  want = @"over"; break;
+                default: break;
+            }
+            NSDictionary *op = [old[@"providers"] isKindOfClass:NSArray.class] ? old[@"providers"][0] : nil;
+            NSDictionary *fp = [fresh[@"providers"] isKindOfClass:NSArray.class] ? fresh[@"providers"][0] : nil;
+            NSDictionary *fv = [fp[@"verdict"] isKindOfClass:NSDictionary.class] ? fp[@"verdict"] : nil;
+            BOOL aged = [op[@"stale"] isKindOfClass:NSNumber.class] && [op[@"stale"] boolValue]
+                && llround([old[@"age"] doubleValue]) == 10800
+                && old[@"appRunning"] == (id)kCFBooleanFalse;
+            BOOL live = fp[@"stale"] == (id)kCFBooleanFalse
+                && fresh[@"appRunning"] == (id)kCFBooleanTrue
+                && llround([fresh[@"age"] doubleValue]) == 60
+                && [fv[@"state"] isEqualToString:want]
+                && fabs([fv[@"used"] doubleValue] - 58) < 0.001
+                && fabs([fv[@"expected"] doubleValue] - v.expected) < 0.001
+                && fv[@"strong"] == (v.strong ? (id)kCFBooleanTrue : (id)kCFBooleanFalse);
+            BOOL keys = tmSameKeys(fresh, @[@"age", @"appRunning", @"generatedAt", @"now", @"providers", @"tolerance", @"version"])
+                && tmSameKeys(fp, @[@"error", @"fetchedAt", @"key", @"name", @"plan", @"stale", @"verdict", @"warning", @"windows"]);
+            BOOL ok = aged && live && keys && v.state == TMStateOver;
+            printf("%s status report age, stale, verdict\n", ok ? "OK" : "FAIL");
+            if (!ok) return 1;
+        }
+        // No window → null verdict. A window too young to project → null, and the document still encodes.
+        {
+            NSDate *now = [NSDate dateWithTimeIntervalSince1970:1700000000];
+            TMProvider *bare = [TMProvider new];
+            bare.key = @"ollama";
+            bare.name = @"Ollama";
+            bare.fetchedAt = now;
+            TMProvider *early = [TMProvider new];
+            early.key = @"kimi";
+            early.name = @"Kimi";
+            early.fetchedAt = now;
+            early.windows = @[[TMWindow label:@"Week" used:1 reset:[now dateByAddingTimeInterval:604800 - 60] period:604800 primary:YES]];
+            NSDictionary *snap = [TMStatus snapshotForProviders:@[bare, early] tolerance:10 now:now];
+            NSDictionary *rep = [TMStatus reportFromSnapshot:snap now:now];
+            NSArray *rps = [rep[@"providers"] isKindOfClass:NSArray.class] ? rep[@"providers"] : nil;
+            id v0 = rps.count > 0 ? rps[0][@"verdict"] : nil;
+            NSDictionary *v1 = rps.count > 1 && [rps[1][@"verdict"] isKindOfClass:NSDictionary.class] ? rps[1][@"verdict"] : nil;
+            BOOL ok = [v0 isKindOfClass:NSNull.class]
+                && [v1[@"projected"] isKindOfClass:NSNull.class]
+                && fabs([v1[@"used"] doubleValue] - 1) < 0.001
+                && tmSameKeys(v1, @[@"detail", @"elapsed", @"exhaustAt", @"expected", @"headline", @"hi", @"lo",
+                                    @"perDay", @"perHour", @"projected", @"state", @"strong", @"timeLeft", @"used", @"waste"])
+                && [NSJSONSerialization isValidJSONObject:rep];
+            printf("%s status report null verdict and projection\n", ok ? "OK" : "FAIL");
+            if (!ok) return 1;
+        }
+        // Version 2, a providers value that is not a list, and a string `used` never throw.
+        {
+            NSArray *v2 = nil, *notArray = nil, *parsed = nil;
+            BOOL threw = NO;
+            @try {
+                v2 = [TMStatus providersFromSnapshot:@{@"version": @2, @"providers": @[@{@"key": @"grok"}]}];
+                notArray = [TMStatus providersFromSnapshot:@{@"version": @1, @"providers": @"grok"}];
+                parsed = [TMStatus providersFromSnapshot:@{
+                    @"version": @1,
+                    @"providers": @[
+                        @"not-a-provider",
+                        @{@"key": @"grok", @"windows": @[
+                            @"nope",
+                            @{@"label": @"Week", @"used": @"56", @"period": @604800, @"primary": @YES},
+                            @{@"label": @"Null", @"used": [NSNull null], @"period": @604800, @"primary": @YES},
+                            @{@"label": @"Missing", @"period": @604800, @"primary": @YES},
+                            @{@"label": @"Month", @"used": @10, @"period": @2592000, @"primary": @NO},
+                        ]},
+                    ],
+                }];
+            } @catch (NSException *e) {
+                threw = YES;
+            }
+            TMProvider *gp = parsed.count == 1 ? parsed[0] : nil;
+            BOOL windowOK = parsed == nil || parsed.count == 0 || (gp && (gp.windows.count == 0
+                || (gp.windows.count == 1 && fabs(gp.windows[0].used - 10) < 0.001
+                    && [gp.windows[0].label isEqualToString:@"Month"])));
+            BOOL ok = !threw && v2 == nil && notArray == nil && windowOK;
+            printf("%s status snapshot rejects a bad document\n", ok ? "OK" : "FAIL");
+            if (!ok) return 1;
+        }
+        // Same quotas a minute later do not touch the file; six minutes, or a new used, does.
+        // Before the first read (placeholders only) status.json is not written.
+        {
+            NSString *dir = tmFreshSupport(@"status-early");
+            TMProvider *ph = [TMProvider new]; ph.key = @"grok"; ph.name = @"Grok"; ph.error = @"Reading…";
+            [TMStatus writeProviders:@[ph] tolerance:10 now:[NSDate date]];
+            BOOL ok = ![NSFileManager.defaultManager fileExistsAtPath:[dir stringByAppendingPathComponent:@"status.json"]];
+            printf("%s status.json not written before the first read\n", ok ? "OK" : "FAIL");
+            if (!ok) return 1;
+        }
+        {
+            NSString *dir = tmFreshSupport(@"status");
+            NSString *path = [dir stringByAppendingPathComponent:@"status.json"];
+            NSDate *t0 = [NSDate dateWithTimeIntervalSince1970:1700000000];
+            NSDate *reset = [t0 dateByAddingTimeInterval:86400];
+            TMProvider *p = tmProv(@"grok", 56, reset, 7 * 86400.0, t0, nil);
+            p.name = @"Grok";
+            p.plan = @"SuperGrok";
+            [TMStatus writeProviders:@[p] tolerance:10 now:t0];
+            NSData *d1 = [NSData dataWithContentsOfFile:path];
+            NSDictionary *a1 = [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
+            unsigned mode = [a1[NSFilePosixPermissions] unsignedShortValue] & 0777;
+            [TMStatus writeProviders:@[p] tolerance:10 now:[t0 dateByAddingTimeInterval:60]];
+            NSData *d2 = [NSData dataWithContentsOfFile:path];
+            NSDictionary *a2 = [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
+            BOOL skipped = d1 && [d1 isEqualToData:d2]
+                && [a1[NSFileModificationDate] isEqualToDate:a2[NSFileModificationDate]];
+            [TMStatus writeProviders:@[p] tolerance:10 now:[t0 dateByAddingTimeInterval:6 * 60]];
+            NSData *d3 = [NSData dataWithContentsOfFile:path];
+            NSDictionary *j3 = [NSJSONSerialization JSONObjectWithData:d3 ?: [NSData data] options:0 error:nil];
+            BOOL aged = [j3 isKindOfClass:NSDictionary.class]
+                && llround([j3[@"generatedAt"] doubleValue]) == 1700000000LL + 6 * 60
+                && ![d3 isEqualToData:d1];
+            TMProvider *p2 = tmProv(@"grok", 57, reset, 7 * 86400.0, t0, nil);
+            p2.name = @"Grok";
+            p2.plan = @"SuperGrok";
+            [TMStatus writeProviders:@[p2] tolerance:10 now:[t0 dateByAddingTimeInterval:6 * 60]];
+            NSData *d4 = [NSData dataWithContentsOfFile:path];
+            NSDictionary *j4 = [NSJSONSerialization JSONObjectWithData:d4 ?: [NSData data] options:0 error:nil];
+            NSDictionary *a4 = [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
+            unsigned mode4 = [a4[NSFilePosixPermissions] unsignedShortValue] & 0777;
+            double used = [j4[@"providers"][0][@"windows"][0][@"used"] doubleValue];
+            BOOL changed = d4 && ![d4 isEqualToData:d3] && fabs(used - 57) < 0.001 && mode4 == 0600;
+            BOOL ok = mode == 0600 && skipped && aged && changed;
+            printf("%s status.json permissions and rewrite: mode=%o\n", ok ? "OK" : "FAIL", mode);
+            if (!ok) return 1;
+            // A provider not read yet in this run keeps the entry written before; another one is added.
+            TMProvider *ph = [TMProvider new]; ph.key = @"grok"; ph.name = @"Grok"; ph.error = @"Reading…";
+            TMProvider *k = tmProv(@"kimi", 20, reset, 7 * 86400.0, t0, nil); k.name = @"Kimi";
+            [TMStatus writeProviders:@[ph, k] tolerance:10 now:[t0 dateByAddingTimeInterval:7 * 60]];
+            NSDictionary *j5 = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:path] ?: [NSData data] options:0 error:nil];
+            NSArray *e5 = j5[@"providers"];
+            BOOL kept = e5.count == 2 && [e5[0][@"key"] isEqual:@"grok"]
+                && fabs([e5[0][@"windows"][0][@"used"] doubleValue] - 57) < 0.001
+                && [e5[0][@"error"] isKindOfClass:NSNull.class] && [e5[1][@"key"] isEqual:@"kimi"];
+            printf("%s status.json keeps the previous entry of a provider not read yet\n", kept ? "OK" : "FAIL");
+            if (!kept) return 1;
+        }
+        // Unknown verdict: numbers null. No read time: stale.
+        {
+            NSDate *now = [NSDate dateWithTimeIntervalSince1970:1700000000];
+            NSDictionary *snap = @{ @"version": @1, @"generatedAt": @1700000000, @"tolerance": @10, @"providers": @[
+                @{ @"key": @"grok", @"fetchedAt": @1700000000, @"windows": @[ @{ @"label": @"Week", @"used": @40, @"resetAt": [NSNull null], @"period": @604800, @"primary": @YES } ] },
+                @{ @"key": @"kimi", @"windows": @[ @{ @"label": @"Week", @"used": @40, @"resetAt": @1700300000, @"period": @604800, @"primary": @YES } ] } ] };
+            NSDictionary *r = [TMStatus reportFromSnapshot:snap now:now];
+            NSDictionary *gv = r[@"providers"][0][@"verdict"];
+            BOOL nulls = [gv[@"state"] isEqual:@"unknown"] && [gv[@"perDay"] isKindOfClass:NSNull.class]
+                && [gv[@"timeLeft"] isKindOfClass:NSNull.class] && [gv[@"waste"] isKindOfClass:NSNull.class]
+                && [gv[@"expected"] isKindOfClass:NSNull.class] && [gv[@"used"] doubleValue] == 40;
+            BOOL stale = [r[@"providers"][1][@"stale"] boolValue] && ![r[@"providers"][0][@"stale"] boolValue];
+            BOOL ok = nulls && stale;
+            printf("%s status report: unknown verdict has null numbers, no read time is stale\n", ok ? "OK" : "FAIL");
             if (!ok) return 1;
         }
         // Italian article in front of the percent the sentences actually show.
