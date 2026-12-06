@@ -171,6 +171,16 @@ int main(int argc, char **argv) {
                     f.frame = NSMakeRect(12, 3, ceil(s.width) + 4, 18);
                     [bar addSubview:f];
                     writePNG(bar, [out stringByAppendingPathComponent:[NSString stringWithFormat:@"menubar-%@-%@.png", lang, mode]]);
+
+                    // Every provider switched off: the app's own glyph keeps the item clickable.
+                    NSTextField *ef = [NSTextField labelWithAttributedString:TMStatusTitle(@[], 10, now)];
+                    ef.appearance = ap;
+                    NSView *ebar = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 40, 24)];
+                    ebar.appearance = ap; ebar.wantsLayer = YES;
+                    ebar.layer.backgroundColor = bar.layer.backgroundColor;
+                    ef.frame = NSMakeRect(12, 3, 20, 18);
+                    [ebar addSubview:ef];
+                    writePNG(ebar, [out stringByAppendingPathComponent:[NSString stringWithFormat:@"menubar-%@-%@-empty.png", lang, mode]]);
                 }];
             }
         }

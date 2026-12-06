@@ -245,8 +245,8 @@ static NSString *clockString(NSDate *d) {
 
 #pragma mark - SVG path
 
-// Logos are the four files in Resources/logos (claude, kimi, ollama: Simple Icons, CC0;
-// grok: LobeHub Icons, MIT). Titan One: SIL OFL 1.1, Resources/fonts/TitanOne-OFL.txt.
+// Logos are the files in Resources/logos (claude, kimi, ollama: Simple Icons, CC0;
+// grok: LobeHub Icons, MIT; tokenmaxxing: the app's own glyph, drawn for this project). Titan One: SIL OFL 1.1, Resources/fonts/TitanOne-OFL.txt.
 // NSImage does not reliably import SVG on the 13.0 deployment
 // target, and these marks need even-odd holes, so the path is parsed here.
 //
@@ -2053,6 +2053,17 @@ static NSAttributedString *logoTitle(NSArray<TMProvider *> *providers, double to
 }
 
 NSAttributedString *TMStatusTitle(NSArray<TMProvider *> *providers, double tol, NSDate *now) {
+    // With every provider switched off the title would be empty and the item would vanish from
+    // the menu bar, leaving no way to open the menu again: show the app's own glyph instead.
+    if (providers.count == 0) {
+        NSImage *mark = logoTemplate(@"tokenmaxxing");
+        if (!mark) return [[NSAttributedString alloc] initWithString:@"Tokenmaxxing"];
+        NSFont *font = [NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightMedium];
+        NSTextAttachment *a = [NSTextAttachment new];
+        a.image = mark;
+        a.bounds = NSMakeRect(0, (font.capHeight - 12.0) / 2.0, 12, 12);
+        return [NSAttributedString attributedStringWithAttachment:a];
+    }
     NSString *style = [NSUserDefaults.standardUserDefaults stringForKey:TMMenuBarStyleKey];
     if ([style isEqualToString:@"letter"]) return letterTitle(providers, tol, now);
     return logoTitle(providers, tol, now);
