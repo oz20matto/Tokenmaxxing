@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="16" height="16" viewBox="0 0 16 16">
+  <title>Tokenmaxxing menu-bar glyph</title>
+  <g fill="#000000">
+  <circle cx="3.934" cy="3.934" r="0.95"/>
+  <circle cx="12.208" cy="5.856" r="0.864"/>
+  <circle cx="8.607" cy="11.832" r="0.778"/>
+  <circle cx="4.853" cy="7.502" r="0.692"/>
+  <circle cx="9.188" cy="5.668" r="0.606"/>
+  <circle cx="9.52" cy="9.52" r="0.52"/>
+  <circle cx="8" cy="8" r="0.88"/>
+  </g>
+</svg>

@@ -1,0 +1,192 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Tokenmaxxing spiral — tinted</title>
+  <defs>
+    <clipPath id="icon-clip">
+      <rect x="100" y="100"
+            width="824" height="824"
+            rx="185"/>
+    </clipPath>
+    <filter id="icon-shadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="12" stdDeviation="18"
+                    flood-color="#000000"
+                    flood-opacity="0.42"/>
+    </filter>
+    <linearGradient id="background" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#191a35"/>
+      <stop offset="48%" stop-color="#0a0c1c"/>
+      <stop offset="100%" stop-color="#03050c"/>
+    </linearGradient>
+    <radialGradient id="ambient">
+      <stop offset="0%" stop-color="#5765bb" stop-opacity="0.25"/>
+      <stop offset="50%" stop-color="#34336d" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#15162f" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="tint-neutral" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="48%" stop-color="#e9edff"/>
+      <stop offset="100%" stop-color="#b9c4e4"/>
+    </linearGradient>
+    <linearGradient id="tint-bloom" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffc0a2"/>
+      <stop offset="45%" stop-color="#f58b68"/>
+      <stop offset="100%" stop-color="#d95f46"/>
+    </linearGradient>
+    <linearGradient id="tint-comet" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="50%" stop-color="#d9e0ec"/>
+      <stop offset="100%" stop-color="#929db2"/>
+    </linearGradient>
+    <linearGradient id="tint-moon" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#a2e5ff"/>
+      <stop offset="45%" stop-color="#49b5ff"/>
+      <stop offset="100%" stop-color="#326cff"/>
+    </linearGradient>
+    <linearGradient id="tint-prompt" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fffdf4"/>
+      <stop offset="52%" stop-color="#f1e4cb"/>
+      <stop offset="100%" stop-color="#c9b895"/>
+    </linearGradient>
+    <radialGradient id="core-white">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="1"/>
+      <stop offset="18%" stop-color="#f4f5ff" stop-opacity="0.98"/>
+      <stop offset="42%" stop-color="#adbaff" stop-opacity="0.48"/>
+      <stop offset="72%" stop-color="#6679e8" stop-opacity="0.13"/>
+      <stop offset="100%" stop-color="#6679e8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="core-coral">
+      <stop offset="0%" stop-color="#ffb18e" stop-opacity="0.95"/>
+      <stop offset="35%" stop-color="#ef765c" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#ef765c" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="core-blue">
+      <stop offset="0%" stop-color="#b4edff" stop-opacity="0.95"/>
+      <stop offset="35%" stop-color="#438cff" stop-opacity="0.58"/>
+      <stop offset="100%" stop-color="#326cff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="core-warm">
+      <stop offset="0%" stop-color="#fff9e9" stop-opacity="0.9"/>
+      <stop offset="40%" stop-color="#e8d5ae" stop-opacity="0.4"/>
+      <stop offset="100%" stop-color="#e8d5ae" stop-opacity="0"/>
+    </radialGradient>
+    <g id="shape-bloom">
+      <path d="M12.000 12.000L9.028 6.651A3.4 3.4 0 1 1 14.972 6.651Z"/>
+      <path d="M12.000 12.000L15.146 6.752A3.4 3.4 0 1 1 18.118 11.900Z"/>
+      <path d="M12.000 12.000L18.118 12.100A3.4 3.4 0 1 1 15.146 17.248Z"/>
+      <path d="M12.000 12.000L14.972 17.349A3.4 3.4 0 1 1 9.028 17.349Z"/>
+      <path d="M12.000 12.000L8.854 17.248A3.4 3.4 0 1 1 5.882 12.100Z"/>
+      <path d="M12.000 12.000L5.882 11.900A3.4 3.4 0 1 1 8.854 6.752Z"/>
+    </g>
+    <g id="shape-comet">
+      <path d="M2.500 21.500L10.626 5.952A5.5 5.5 0 1 1 18.048 13.374Z"/>
+    </g>
+    <g id="shape-moon">
+      <path d="M9.699 3.589A9.5 9.5 0 1 0 20.411 14.301A7.6 7.6 0 0 1 9.699 3.589Z"/>
+      <path d="M19.500 1.300L20.207 3.793L22.700 4.500L20.207 5.207L19.500 7.700L18.793 5.207L16.300 4.500L18.793 3.793Z"/>
+    </g>
+    <g id="shape-prompt">
+      <path d="M6 2.5h12a3.5 3.5 0 0 1 3.5 3.5v12a3.5 3.5 0 0 1-3.5 3.5H6A3.5 3.5 0 0 1 2.5 18V6A3.5 3.5 0 0 1 6 2.5ZM6.6 8.4l1.7-1.7 5.3 5.3-5.3 5.3-1.7-1.7 3.6-3.6ZM13 15.6h5v2.4h-5Z" fill-rule="evenodd"/>
+    </g>
+  </defs>
+
+  <rect x="100" y="100"
+        width="824" height="824"
+        rx="185" fill="url(#background)"
+        filter="url(#icon-shadow)"/>
+
+  <g clip-path="url(#icon-clip)">
+    <circle cx="350" cy="260" r="530" fill="url(#ambient)"/>
+    <circle cx="760" cy="820" r="390" fill="url(#ambient)" opacity="0.35"/>
+
+    <g>
+      <use href="#shape-bloom" fill="url(#tint-bloom)" opacity="0.98" transform="translate(429.954 205.802) rotate(-8.157) scale(4.583) translate(-12 -12)"/>
+      <use href="#shape-comet" fill="url(#tint-comet)" opacity="0.968" transform="translate(547.434 211.176) rotate(13.561) scale(4.38) translate(-12 -12)"/>
+      <use href="#shape-moon" fill="url(#tint-moon)" opacity="0.956" transform="translate(649.822 257.485) rotate(35.279) scale(4.185) translate(-12 -12)"/>
+      <use href="#shape-prompt" fill="url(#tint-prompt)" opacity="0.945" transform="translate(724.337 334.797) rotate(56.997) scale(3.999) translate(-12 -12)"/>
+      <use href="#shape-bloom" fill="url(#tint-bloom)" opacity="0.935" transform="translate(763.149 429.775) rotate(78.715) scale(3.821) translate(-12 -12)"/>
+      <use href="#shape-comet" fill="url(#tint-comet)" opacity="0.925" transform="translate(764.02 527.811) rotate(100.433) scale(3.651) translate(-12 -12)"/>
+      <use href="#shape-moon" fill="url(#tint-moon)" opacity="0.915" transform="translate(730.129 615.145) rotate(122.151) scale(3.489) translate(-12 -12)"/>
+      <use href="#shape-prompt" fill="url(#tint-prompt)" opacity="0.906" transform="translate(669.164 680.69) rotate(143.868) scale(3.334) translate(-12 -12)"/>
+      <use href="#shape-bloom" fill="url(#tint-bloom)" opacity="0.897" transform="translate(591.87 717.317) rotate(165.586) scale(3.185) translate(-12 -12)"/>
+      <use href="#shape-comet" fill="url(#tint-comet)" opacity="0.888" transform="translate(510.304 722.502) rotate(-172.696) scale(3.044) translate(-12 -12)"/>
+      <use href="#shape-moon" fill="url(#tint-moon)" opacity="0.88" transform="translate(436.064 698.264) rotate(-150.978) scale(2.908) translate(-12 -12)"/>
+      <use href="#shape-prompt" fill="url(#tint-prompt)" opacity="0.873" transform="translate(378.732 650.498) rotate(-129.26) scale(2.779) translate(-12 -12)"/>
+      <use href="#shape-bloom" fill="url(#tint-bloom)" opacity="0.865" transform="translate(344.726 587.824) rotate(-107.542) scale(2.655) translate(-12 -12)"/>
+      <use href="#shape-comet" fill="url(#tint-comet)" opacity="0.858" transform="translate(336.7 520.164) rotate(-85.824) scale(2.537) translate(-12 -12)"/>
+      <use href="#shape-moon" fill="url(#tint-moon)" opacity="0.852" transform="translate(353.498 457.264) rotate(-64.106) scale(2.424) translate(-12 -12)"/>
+      <use href="#shape-prompt" fill="url(#tint-prompt)" opacity="0.845" transform="translate(390.651 407.367) rotate(-42.388) scale(2.317) translate(-12 -12)"/>
+      <use href="#shape-bloom" fill="url(#tint-bloom)" opacity="0.839" transform="translate(441.274 376.21) rotate(-20.67) scale(2.214) translate(-12 -12)"/>
+      <use href="#shape-comet" fill="url(#tint-comet)" opacity="0.833" transform="translate(497.229 366.45) rotate(1.048) scale(2.115) translate(-12 -12)"/>
+      <use href="#shape-moon" fill="url(#tint-moon)" opacity="0.828" transform="translate(550.352 377.572) rotate(22.766) scale(2.021) translate(-12 -12)"/>
+      <use href="#shape-prompt" fill="url(#tint-prompt)" opacity="0.822" transform="translate(593.577 406.228) rotate(44.484) scale(1.931) translate(-12 -12)"/>
+      <use href="#shape-bloom" fill="url(#tint-bloom)" opacity="0.817" transform="translate(621.815 446.95) rotate(66.202) scale(1.845) translate(-12 -12)"/>
+      <use href="#shape-comet" fill="url(#tint-comet)" opacity="0.812" transform="translate(632.484 493.083) rotate(87.92) scale(1.763) translate(-12 -12)"/>
+      <use href="#shape-moon" fill="url(#tint-moon)" opacity="0.808" transform="translate(625.643 537.809) rotate(109.638) scale(1.685) translate(-12 -12)"/>
+      <use href="#shape-prompt" fill="url(#tint-prompt)" opacity="0.803" transform="translate(603.756 575.093) rotate(131.356) scale(1.61) translate(-12 -12)"/>
+      <use href="#shape-bloom" fill="url(#tint-bloom)" opacity="0.799" transform="translate(571.144 600.452) rotate(153.074) scale(1.538) translate(-12 -12)"/>
+      <use href="#shape-comet" fill="url(#tint-comet)" opacity="0.795" transform="translate(533.227 611.431) rotate(174.792) scale(1.47) translate(-12 -12)"/>
+      <use href="#shape-moon" fill="url(#tint-moon)" opacity="0.791" transform="translate(495.686 607.771) rotate(-163.49) scale(1.405) translate(-12 -12)"/>
+      <use href="#shape-prompt" fill="url(#tint-prompt)" opacity="0.787" transform="translate(463.655 591.249) rotate(-141.772) scale(1.342) translate(-12 -12)"/>
+      <use href="#shape-bloom" fill="url(#tint-bloom)" opacity="0.784" transform="translate(441.063 565.256) rotate(-120.054) scale(1.283) translate(-12 -12)"/>
+      <use href="#shape-comet" fill="url(#tint-comet)" opacity="0.78" transform="translate(430.198 534.193) rotate(-98.336) scale(1.225) translate(-12 -12)"/>
+      <use href="#shape-moon" fill="url(#tint-moon)" opacity="0.777" transform="translate(431.537 502.777) rotate(-76.618) scale(1.171) translate(-12 -12)"/>
+      <use href="#shape-prompt" fill="url(#tint-prompt)" opacity="0.774" transform="translate(443.834 475.363) rotate(-54.901) scale(1.119) translate(-12 -12)"/>
+      <use href="#shape-bloom" fill="url(#tint-bloom)" opacity="0.771" transform="translate(464.443 455.374) rotate(-33.183) scale(1.069) translate(-12 -12)"/>
+      <use href="#shape-comet" fill="url(#tint-comet)" opacity="0.768" transform="translate(489.805 444.917) rotate(-11.465) scale(1.022) translate(-12 -12)"/>
+      <use href="#shape-moon" fill="url(#tint-moon)" opacity="0.764" transform="translate(516.017 444.603) rotate(10.253) scale(0.976) translate(-12 -12)"/>
+      <use href="#shape-prompt" fill="url(#tint-prompt)" opacity="0.747" transform="translate(539.396 453.591) rotate(31.971) scale(0.933) translate(-12 -12)"/>
+      <use href="#shape-bloom" fill="url(#tint-bloom)" opacity="0.722" transform="translate(556.972 469.837) rotate(53.689) scale(0.891) translate(-12 -12)"/>
+      <use href="#shape-comet" fill="url(#tint-comet)" opacity="0.688" transform="translate(566.83 490.473) rotate(75.407) scale(0.852) translate(-12 -12)"/>
+      <use href="#shape-moon" fill="url(#tint-moon)" opacity="0.65" transform="translate(568.285 512.277) rotate(97.125) scale(0.814) translate(-12 -12)"/>
+      <use href="#shape-prompt" fill="url(#tint-prompt)" opacity="0.609" transform="translate(561.866 532.148) rotate(118.843) scale(0.778) translate(-12 -12)"/>
+      <use href="#shape-bloom" fill="url(#tint-bloom)" opacity="0.566" transform="translate(549.143 547.517) rotate(140.561) scale(0.743) translate(-12 -12)"/>
+      <use href="#shape-comet" fill="url(#tint-comet)" opacity="0.522" transform="translate(532.414 556.662) rotate(162.279) scale(0.71) translate(-12 -12)"/>
+      <use href="#shape-moon" fill="url(#tint-moon)" opacity="0.478" transform="translate(514.33 558.864) rotate(-176.003) scale(0.678) translate(-12 -12)"/>
+      <use href="#shape-prompt" fill="url(#tint-prompt)" opacity="0.435" transform="translate(497.498 554.425) rotate(-154.285) scale(0.648) translate(-12 -12)"/>
+      <use href="#shape-bloom" fill="url(#tint-bloom)" opacity="0.394" transform="translate(484.125 544.533) rotate(-132.567) scale(0.619) translate(-12 -12)"/>
+      <use href="#shape-comet" fill="url(#tint-comet)" opacity="0.354" transform="translate(475.752 531.024) rotate(-110.849) scale(0.592) translate(-12 -12)"/>
+      <use href="#shape-moon" fill="url(#tint-moon)" opacity="0.317" transform="translate(473.096 516.071) rotate(-89.131) scale(0.566) translate(-12 -12)"/>
+      <use href="#shape-prompt" fill="url(#tint-prompt)" opacity="0.281" transform="translate(476.025 501.858) rotate(-67.413) scale(0.54) translate(-12 -12)"/>
+      <use href="#shape-bloom" fill="url(#tint-bloom)" opacity="0.248" transform="translate(483.651 490.277) rotate(-45.695) scale(0.516) translate(-12 -12)"/>
+      <use href="#shape-comet" fill="url(#tint-comet)" opacity="0.218" transform="translate(494.515 482.692) rotate(-23.977) scale(0.493) translate(-12 -12)"/>
+      <use href="#shape-moon" fill="url(#tint-moon)" opacity="0.19" transform="translate(506.841 479.801) rotate(-2.259) scale(0.471) translate(-12 -12)"/>
+      <use href="#shape-prompt" fill="url(#tint-prompt)" opacity="0.164" transform="translate(518.806 481.593) rotate(19.459) scale(0.451) translate(-12 -12)"/>
+      <use href="#shape-bloom" fill="url(#tint-bloom)" opacity="0.141" transform="translate(528.793 487.414) rotate(41.177) scale(0.43) translate(-12 -12)"/>
+      <use href="#shape-comet" fill="url(#tint-comet)" opacity="0.12" transform="translate(535.6 496.112) rotate(62.895) scale(0.411) translate(-12 -12)"/>
+      <use href="#shape-moon" fill="url(#tint-moon)" opacity="0.101" transform="translate(538.568 506.241) rotate(84.613) scale(0.393) translate(-12 -12)"/>
+      <use href="#shape-prompt" fill="url(#tint-prompt)" opacity="0.084" transform="translate(537.621 516.282) rotate(106.33) scale(0.376) translate(-12 -12)"/>
+      <use href="#shape-bloom" fill="url(#tint-bloom)" opacity="0.069" transform="translate(533.23 524.86) rotate(128.048) scale(0.359) translate(-12 -12)"/>
+      <use href="#shape-comet" fill="url(#tint-comet)" opacity="0.056" transform="translate(526.299 530.922) rotate(149.766) scale(0.343) translate(-12 -12)"/>
+      <use href="#shape-moon" fill="url(#tint-moon)" opacity="0.045" transform="translate(518.002 533.853) rotate(171.484) scale(0.328) translate(-12 -12)"/>
+      <use href="#shape-prompt" fill="url(#tint-prompt)" opacity="0.035" transform="translate(509.601 533.522) rotate(-166.798) scale(0.313) translate(-12 -12)"/>
+      <use href="#shape-bloom" fill="url(#tint-bloom)" opacity="0.026" transform="translate(502.261 530.257) rotate(-145.08) scale(0.299) translate(-12 -12)"/>
+      <use href="#shape-comet" fill="url(#tint-comet)" opacity="0.019" transform="translate(496.899 524.763) rotate(-123.362) scale(0.286) translate(-12 -12)"/>
+      <use href="#shape-moon" fill="url(#tint-moon)" opacity="0.014" transform="translate(494.082 517.991) rotate(-101.644) scale(0.273) translate(-12 -12)"/>
+      <use href="#shape-prompt" fill="url(#tint-prompt)" opacity="0.009" transform="translate(493.976 510.982) rotate(-79.926) scale(0.261) translate(-12 -12)"/>
+      <use href="#shape-bloom" fill="url(#tint-bloom)" opacity="0.006" transform="translate(496.36 504.724) rotate(-58.208) scale(0.249) translate(-12 -12)"/>
+      <use href="#shape-comet" fill="url(#tint-comet)" opacity="0.003" transform="translate(500.689 500.011) rotate(-36.49) scale(0.238) translate(-12 -12)"/>
+      <use href="#shape-moon" fill="url(#tint-moon)" opacity="0.001" transform="translate(506.198 497.358) rotate(-14.772) scale(0.228) translate(-12 -12)"/>
+      <use href="#shape-prompt" fill="url(#tint-prompt)" opacity="0" transform="translate(512.027 496.951) rotate(6.946) scale(0.218) translate(-12 -12)"/>
+    </g>
+
+
+      <g style="mix-blend-mode:screen">
+        <circle cx="492" cy="512" r="102" fill="url(#core-coral)"/>
+        <circle cx="532" cy="498" r="106" fill="url(#core-blue)"/>
+        <circle cx="519" cy="535" r="90" fill="url(#core-warm)"/>
+      </g>
+      <circle cx="512" cy="512"
+              r="112" fill="url(#core-white)"/>
+      <circle cx="512" cy="512"
+              r="18" fill="#ffffff"/>
+      <circle cx="508" cy="507"
+              r="5" fill="#ffffff"/>
+  </g>
+
+  <rect x="101" y="101"
+        width="822" height="822"
+        rx="184" fill="none"
+        stroke="#ffffff" stroke-opacity="0.14"
+        stroke-width="2"/>
+</svg>

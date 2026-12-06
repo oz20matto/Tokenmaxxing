@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/icon.png" width="128" alt="Tokenmaxxing icon: a spiral of small shapes winding into a glowing core"></p>
+
 # Tokenmaxxing
 
 A macOS menu bar app that helps you use the full AI quota you pay for, at the right pace.
