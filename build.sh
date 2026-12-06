@@ -52,7 +52,7 @@ fi
 # Signing: a stable local certificate if available (TOKENMAXXING_SIGN_IDENTITY, or the name written
 # in .signing-identity, which is not committed), otherwise ad-hoc. With a stable signature the
 # keychain permission ("Always Allow") survives rebuilds.
-IDENTITY="${TOKENMAXXING_SIGN_IDENTITY:-$(cat .signing-identity 2>/dev/null)}"
+IDENTITY="${TOKENMAXXING_SIGN_IDENTITY:-$(cat .signing-identity 2>/dev/null || true)}"
 if [ -n "$IDENTITY" ] && security find-identity 2>/dev/null | grep -q "$IDENTITY"; then
   codesign --force --sign "$IDENTITY" "$APP" >/dev/null 2>&1 && echo "signed with \"$IDENTITY\""
 else
