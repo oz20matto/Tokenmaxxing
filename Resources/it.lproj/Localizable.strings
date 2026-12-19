@@ -31,6 +31,10 @@
 "Connect Claude…" = "Collega Claude…";
 "Downgrade? %@ would do (−$%.0f/mo, ~%@)%@" = "Downgrade? Basta %@ (−%.0f $/mese, ~%@)%@";
 "Grok reset time not readable" = "Reset di Grok non leggibile";
+"Grok limits not readable" = "Limiti di Grok non leggibili";
+"Grok did not answer in time, retrying next round" = "Grok non ha risposto in tempo, riprovo al prossimo giro";
+"Grok is not signed in: run `grok login` in Terminal" = "Grok non è loggato: lancia `grok login` nel Terminale";
+"Kimi is not signed in: run `kimi` in Terminal and log in" = "Kimi non è loggato: apri `kimi` nel Terminale e fai il login";
 "Keep going" = "Continua così";
 "Keychain access denied: allow Tokenmaxxing to read \"Claude Code-credentials\"" = "Accesso al portachiavi negato: consenti a Tokenmaxxing di leggere «Claude Code-credentials»";
 "Kimi Code plan" = "Piano Kimi Code";
@@ -79,8 +83,6 @@
 "slow down" = "rallenta";
 "today at %@" = "oggi alle %@";
 "tomorrow at %@" = "domani alle %@";
-"%@ today" = "%@ di oggi";
-"%@ tomorrow" = "%@ di domani";
 "tonight at %@" = "stasera alle %@";
 "until the reset" = "fino al reset";
 "± %@ points" = "± %@ punti";
@@ -92,6 +94,7 @@
 "%ldd" = "%ldg";
 "%ldh" = "%ldh";
 "%ldm" = "%ldm";
+"%lds" = "%lds";
 "Bar: %@ used · green band: on-pace range (%@–%@) · tick: where you should be by now (%@)" = "Barra: usato %@ · fascia verde: ritmo giusto (%@–%@) · tacca: dove dovresti essere ora (%@)";
 "Letters" = "Lettere";
 "Logos" = "Loghi";
@@ -114,30 +117,33 @@
 "stale data" = "dati vecchi";
 
 /* Expanded details */
-"Now" = "Adesso";
-"Until reset" = "Da qui al reset";
 "Trend" = "Andamento";
 "The chart fills in with the next reads" = "Il grafico si riempie con le prossime letture";
-"Past periods" = "Periodi passati";
 "No chart without a reset time" = "Niente grafico senza l'orario di reset";
-"too early to tell" = "presto per dirlo";
-"at" = "alle";
+"used" = "usato";
+"target" = "obiettivo";
+"%ld less" = "%ld in meno";
+"on target" = "in linea";
+"%ld more" = "%ld in più";
+"range %ld–%ld" = "fascia %ld–%ld";
+"at reset" = "al reset";
+"waste %@" = "spreco %@";
+"full use" = "uso pieno";
+"runs out" = "finisce";
+"runs out %@" = "finisce %@";
+"reset" = "reset";
+"limit reached" = "limite raggiunto";
+"too early" = "troppo presto";
+"resetting" = "in reset";
+"per day" = "al giorno";
+"max per day" = "max al giorno";
+"per hour" = "all'ora";
+"max per hour" = "max all'ora";
+"to reach 100%" = "per arrivare al 100%";
+"to last until reset" = "per arrivare al reset";
+"unknown" = "sconosciuto";
 
 /* Notifications */
 "Notifications" = "Notifiche";
 "%@ · Overmaxing" = "%@ · Overmaxing";
 "%@ · push hard" = "%@ · spingi forte";
-
-/* Open-card sentences */
-"%lds" = "%lds";
-"You've used " = "Hai usato il ";
-"; by now you should be at about " = "; a questo punto dovresti essere intorno al ";
-"At this pace you'll use only " = "Di questo passo userai solo il ";
-" and waste " = " e ne sprecherai il ";
-"At this pace you'll use about " = "Di questo passo userai circa il ";
-"At this pace you'll run out " = "Di questo passo finisci ";
-"Use about " = "Usa in media il ";
-" to reach 100% " = " per arrivare al 100% ";
-"Stay under " = "Non superare il ";
-"Resets " = "Si azzera ";
-"Limit reached." = "Limite raggiunto.";

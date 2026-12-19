@@ -192,29 +192,24 @@ static NSString *dhm(NSTimeInterval sec) {
     return M;
 }
 
-// Details countdown, with seconds. Larger units keep the smaller ones, zeros included
-// ("4h 0m 5s"). Under a minute only the seconds remain ("59s").
-// U+00A0 between units so "(13d 16h 48m 0s)" stays on one line.
+// Reset-tile countdown. Minutes and seconds stay two digits so a tick does not
+// move the line. Under a day the days drop; under an hour the hours drop too.
 static NSString *dhms(NSTimeInterval sec) {
     if (sec < 0) sec = 0;
     long t = (long)sec;
-    long s = t % 60;
-    long m = (t / 60) % 60;
-    long h = (t / 3600) % 24;
     long d = t / 86400;
-    NSString *S = [NSString stringWithFormat:TML(@"%lds"), s];
-    if (d > 0)
-        return [NSString stringWithFormat:@"%@\u00A0%@\u00A0%@\u00A0%@",
+    long h = (t / 3600) % 24;
+    long m = (t / 60) % 60;
+    long s = t % 60;
+    NSString *mm = [NSString stringWithFormat:[TML(@"%ldm") stringByReplacingOccurrencesOfString:@"%ld" withString:@"%02ld"], m];
+    NSString *ss = [NSString stringWithFormat:[TML(@"%lds") stringByReplacingOccurrencesOfString:@"%ld" withString:@"%02ld"], s];
+    if (d >= 1)
+        return [NSString stringWithFormat:@"%@ %@ %@ %@",
                 [NSString stringWithFormat:TML(@"%ldd"), d],
-                [NSString stringWithFormat:TML(@"%ldh"), h],
-                [NSString stringWithFormat:TML(@"%ldm"), m], S];
-    if (h > 0)
-        return [NSString stringWithFormat:@"%@\u00A0%@\u00A0%@",
-                [NSString stringWithFormat:TML(@"%ldh"), h],
-                [NSString stringWithFormat:TML(@"%ldm"), m], S];
-    if (m > 0)
-        return [NSString stringWithFormat:@"%@\u00A0%@", [NSString stringWithFormat:TML(@"%ldm"), m], S];
-    return S;
+                [NSString stringWithFormat:TML(@"%ldh"), h], mm, ss];
+    if (h >= 1)
+        return [NSString stringWithFormat:@"%@ %@ %@", [NSString stringWithFormat:TML(@"%ldh"), h], mm, ss];
+    return [NSString stringWithFormat:@"%@ %@", mm, ss];
 }
 
 static NSTimeInterval windowLeft(TMWindow *w, NSDate *now) {
@@ -700,9 +695,15 @@ static BOOL isNotConnected(NSString *error) {
     return NO;
 }
 
+// Same cut as the old pace sentence: a day when at least 24 hours remain, otherwise an hour.
+static BOOL quotaIsDaily(TMVerdict *v) { return v.timeLeft >= 86400; }
+
+static double quotaRate(TMVerdict *v) {
+    return quotaIsDaily(v) ? v.perDay : v.perHour;
+}
+
 static NSString *quotaString(TMVerdict *v) {
-    BOOL daily = v.timeLeft >= 86400;
-    return [NSString stringWithFormat:TML(daily ? @"%@ a day" : @"%@ an hour"), TMPct(daily ? v.perDay : v.perHour)];
+    return [NSString stringWithFormat:TML(quotaIsDaily(v) ? @"%@ a day" : @"%@ an hour"), TMPct(quotaRate(v))];
 }
 
 static NSString *pillText(TMState st, double used, NSString *quota) {
@@ -771,14 +772,9 @@ static CGFloat drawKVHead(NSString *text, CGFloat y, BOOL draw) {
     return 12;
 }
 
-static NSDictionary *kvKeyAttrs(void) {
-    return attrs(10.5, NSFontWeightRegular, TMSecondaryTextColor(), YES, NSLineBreakByClipping, NSTextAlignmentLeft);
-}
-
-// Defined in TMModel.m. The details box is the only caller.
+// Defined in TMModel.m.
 NSInteger TMDayDistance(NSDate *d, NSDate *now);
-BOOL TMDayElides(NSDate *d);
-NSString *TMSpokenWhen(NSDate *d, NSDate *now, BOOL withClock);
+NSLocale *nameLocale(void);
 
 // Body matches the old row labels (10.5 regular, secondary). Numbers match the old
 // values (13 semibold). One paragraph style so mixed runs wrap as one sentence.
@@ -800,18 +796,6 @@ static NSDictionary *sentenceBody(void) {
               NSParagraphStyleAttributeName: sentenceStyle() };
 }
 
-static NSDictionary *sentenceValue(NSColor *c) {
-    return @{ NSFontAttributeName: [NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightSemibold],
-              NSForegroundColorAttributeName: c ?: NSColor.labelColor,
-              NSParagraphStyleAttributeName: sentenceStyle() };
-}
-
-static NSDictionary *sentenceSoft(void) {
-    return @{ NSFontAttributeName: [NSFont monospacedDigitSystemFontOfSize:11.5 weight:NSFontWeightRegular],
-              NSForegroundColorAttributeName: TMSecondaryTextColor(),
-              NSParagraphStyleAttributeName: sentenceStyle() };
-}
-
 static void addRun(NSMutableAttributedString *m, NSString *s, NSDictionary *a) {
     if (s.length) [m appendAttributedString:[[NSAttributedString alloc] initWithString:s attributes:a]];
 }
@@ -827,138 +811,233 @@ static CGFloat drawAttr(NSAttributedString *s, CGFloat y, CGFloat w, BOOL draw) 
     return h;
 }
 
-// Preposition glued to the bold date. Today and tomorrow name the clock
-// first ("by 21:40 today", "entro le 21:40 di oggi"). Later days keep the
-// article, elided in Italian before 1, 8 and 11.
-typedef NS_ENUM(NSInteger, TMDateRole) {
-    TMDateBy,
-    TMDateUntil,
-    TMDateResets,
-    TMDateRunsOut,
-};
-
-static NSString *datePrefix(NSDate *d, NSDate *now, TMDateRole role) {
+// Value only: a weekday inside two calendar days ("Wed" / "mer"), otherwise
+// day and short month ("5 Dec" / "5 dic"). The clock is the detail line, so a
+// 12-hour "Wed 11:59 PM" is not drawn at 17pt.
+static NSString *shortExhaust(NSDate *d, NSDate *now) {
+    if (!d) return @"\u2013";
+    NSDateFormatter *f = [NSDateFormatter new];
+    f.locale = nameLocale();
+    f.timeZone = NSTimeZone.localTimeZone;
     NSInteger days = TMDayDistance(d, now);
-    BOOL relative = days == 0 || days == 1;
-    BOOL el = TMDayElides(d);
-    if (!TMItalian()) {
-        if (relative && (role == TMDateResets || role == TMDateRunsOut)) return @"at ";
-        if (role == TMDateBy) return @"by ";
-        if (role == TMDateUntil) return @"until ";
-        return @"on ";
-    }
-    if (relative) {
-        if (role == TMDateBy) return @"entro le ";
-        if (role == TMDateUntil) return @"fino alle ";
-        return @"alle ";
-    }
-    if (el) {
-        if (role == TMDateBy) return @"entro l'";
-        if (role == TMDateUntil) return @"fino all'";
-        return @"l'";
-    }
-    if (role == TMDateBy) return @"entro il ";
-    if (role == TMDateUntil) return @"fino al ";
-    return @"il ";
+    if (days >= 0 && days <= 2)
+        [f setLocalizedDateFormatFromTemplate:@"EEE"];
+    else
+        f.dateFormat = @"d MMM";
+    f.timeZone = NSTimeZone.localTimeZone;
+    NSString *day = [f stringFromDate:d] ?: @"";
+    if ([day hasSuffix:@"."]) day = [day substringToIndex:day.length - 1];
+    return [day stringByReplacingOccurrencesOfString:@" " withString:@"\u00A0"];
 }
 
-static void addCountdown(NSMutableAttributedString *m, NSTimeInterval left) {
-    if (left < 1) return;
-    addRun(m, @" (", sentenceBody());
-    addRun(m, dhms(left), sentenceValue(nil));
-    addRun(m, @")", sentenceBody());
+// Far resets use the locale's abbreviated month ("11 Jan" / "11 gen"): the full
+// month is wider than the reset tile. Within two calendar days, the full month
+// plus the clock, as before. The caller drops the date if it still does not fit.
+static NSString *resetDate(NSDate *d, NSDate *now) {
+    if (!d) return @"";
+    NSDateFormatter *f = [NSDateFormatter new];
+    f.locale = nameLocale();
+    NSCalendar *cal = [NSCalendar.currentCalendar copy];
+    cal.timeZone = NSTimeZone.localTimeZone;
+    f.calendar = cal;
+    f.timeZone = NSTimeZone.localTimeZone;
+    NSInteger days = TMDayDistance(d, now);
+    if (days >= 0 && days <= 2) {
+        f.dateFormat = @"d\u00A0MMMM";
+        NSString *day = [f stringFromDate:d] ?: @"";
+        NSString *clock = clockString(d);
+        if (clock.length) return [NSString stringWithFormat:@"%@\u00A0%@", day, clock];
+        return day;
+    }
+    [f setLocalizedDateFormatFromTemplate:@"dMMM"];
+    f.calendar = cal;
+    f.timeZone = NSTimeZone.localTimeZone;
+    NSString *day = [f stringFromDate:d] ?: @"";
+    if ([day hasSuffix:@"."]) day = [day substringToIndex:day.length - 1];
+    return [day stringByReplacingOccurrencesOfString:@" " withString:@"\u00A0"];
 }
 
-static NSAttributedString *resetSentence(NSDate *reset, NSDate *now, NSTimeInterval left) {
-    NSMutableAttributedString *m = [NSMutableAttributedString new];
-    if (!reset) {
-        addRun(m, TML(@"Reset time unknown"), sentenceBody());
-        return m;
-    }
-    addRun(m, TML(@"Resets "), sentenceBody());
-    addRun(m, datePrefix(reset, now, TMDateResets), sentenceBody());
-    addRun(m, TMSpokenWhen(reset, now, NO), sentenceValue(nil));
-    addCountdown(m, left);
-    addRun(m, @".", sentenceBody());
-    return m;
+// Label, value, detail. Every slot keeps its line, so tiles in a row share one height.
+// 8pt across. Row-1 details stay inside the box at 10.5.
+static const CGFloat kTilePadX = 8;
+static const CGFloat kTilePadY = 7;
+static const CGFloat kTileGap = 6;
+
+// Same small-caps, tertiary color and 0.6 kern as the trend heading.
+static NSDictionary *tileLabelAttrs(void) {
+    return kvHeadAttrs();
 }
 
-// Same day/hour cut as the quota pill: under 24 hours the rate is per hour.
-static NSAttributedString *paceSentence(TMWindow *w, TMVerdict *v, NSDate *now) {
-    NSTimeInterval left = w.resetAt ? windowLeft(w, now) : 0;
-    if (w.used >= 100 || !w.resetAt) return resetSentence(w.resetAt, now, left);
-    BOOL daily = v.timeLeft >= 86400;
-    double rate = daily ? v.perDay : v.perHour;
-    // U+00A0 between the number and the unit ("4,5% al giorno") so the rate stays whole.
-    NSString *quota = [[NSString stringWithFormat:TML(daily ? @"%@ a day" : @"%@ an hour"),
-                        TMPct(rate)]
-                       stringByReplacingOccurrencesOfString:@" " withString:@"\u00A0"];
-    BOOL over = v.state == TMStateOver;
-    NSMutableAttributedString *m = [NSMutableAttributedString new];
-    addRun(m, TMPctLead(TML(over ? @"Stay under " : @"Use about "), rate), sentenceBody());
-    addRun(m, quota, sentenceValue(nil));
-    if (over) {
-        addRun(m, @" ", sentenceBody());
-        addRun(m, datePrefix(w.resetAt, now, TMDateUntil), sentenceBody());
-    } else {
-        addRun(m, TML(@" to reach 100% "), sentenceBody());
-        addRun(m, datePrefix(w.resetAt, now, TMDateBy), sentenceBody());
-    }
-    addRun(m, TMSpokenWhen(w.resetAt, now, NO), sentenceValue(nil));
-    addCountdown(m, left);
-    addRun(m, @".", sentenceBody());
-    return m;
+static NSDictionary *tileValueAttrs(NSColor *c) {
+    return attrs(17, NSFontWeightSemibold, c ?: NSColor.labelColor, YES,
+                 NSLineBreakByTruncatingTail, NSTextAlignmentLeft);
 }
 
-static NSAttributedString *projectionSentence(TMWindow *w, TMVerdict *v, TMState st, NSColor *sc, NSDate *now) {
-    NSMutableAttributedString *m = [NSMutableAttributedString new];
-    if (w.used >= 100) {
-        addRun(m, TML(@"Limit reached."), sentenceValue(sc));
-        return m;
-    }
-    // Under 3% elapsed the pace is noise, even when an exhaustion instant exists.
-    if (isnan(v.projected)) {
-        addRun(m, TML(@"too early to tell"), sentenceSoft());
-        return m;
-    }
-    if (st == TMStateOver && v.exhaustAt) {
-        addRun(m, TML(@"At this pace you'll run out "), sentenceBody());
-        addRun(m, datePrefix(v.exhaustAt, now, TMDateRunsOut), sentenceBody());
-        addRun(m, TMSpokenWhen(v.exhaustAt, now, YES), sentenceValue(sc));
-        addRun(m, @".", sentenceBody());
-        return m;
-    }
-    double shownPct = fmin(100, v.projected);
-    NSString *shown = TMPct(shownPct);
-    if (v.waste >= 0.5) {
-        addRun(m, TMPctLead(TML(@"At this pace you'll use only "), shownPct), sentenceBody());
-        addRun(m, shown, sentenceValue(nil));
-        addRun(m, TMPctLead(TML(@" and waste "), v.waste), sentenceBody());
-        addRun(m, TMPct(v.waste), sentenceValue(sc));
-        addRun(m, @".", sentenceBody());
-        return m;
-    }
-    addRun(m, TMPctLead(TML(@"At this pace you'll use about "), shownPct), sentenceBody());
-    addRun(m, shown, sentenceValue(nil));
-    addRun(m, @".", sentenceBody());
-    return m;
+// Same 10.5 monospaced-digit face as the plan line, one line, tail truncated.
+static NSDictionary *tileDetailAttrs(NSColor *c) {
+    return attrs(10.5, NSFontWeightRegular, c ?: TMSecondaryTextColor(), YES,
+                 NSLineBreakByTruncatingTail, NSTextAlignmentLeft);
 }
 
-static NSAttributedString *nowSentence(TMWindow *w, TMVerdict *v, BOOL known) {
-    NSMutableAttributedString *m = [NSMutableAttributedString new];
-    addRun(m, TMPctLead(TML(@"You've used "), w.used), sentenceBody());
-    addRun(m, TMPct(w.used), sentenceValue(nil));
-    if (!known) {
-        addRun(m, @".", sentenceBody());
-        return m;
+static CGFloat tileRowHeight(CGFloat *labelH, CGFloat *valueH, CGFloat *detailH) {
+    CGFloat lh = ceil(textSize(@"Ag", tileLabelAttrs()).height);
+    CGFloat vh = ceil(textSize(@"4g", tileValueAttrs(nil)).height);
+    CGFloat dh = ceil(textSize(@"Ag", tileDetailAttrs(nil)).height);
+    if (labelH) *labelH = lh;
+    if (valueH) *valueH = vh;
+    if (detailH) *detailH = dh;
+    return kTilePadY + lh + vh + dh + kTilePadY;
+}
+
+static void drawTileLine(NSString *s, NSDictionary *a, CGFloat x, CGFloat y, CGFloat w, CGFloat h) {
+    if (!s.length || w <= 0 || h <= 0) return;
+    NSAttributedString *line = [[NSAttributedString alloc] initWithString:s attributes:a];
+    [line drawWithRect:NSMakeRect(x, y, w, h)
+               options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingTruncatesLastVisibleLine];
+}
+
+static void drawStatTile(NSRect r, NSString *label, NSString *value, NSColor *valueColor,
+                         NSString *detail, NSColor *detailColor,
+                         CGFloat labelH, CGFloat valueH, CGFloat detailH, BOOL draw) {
+    if (!draw || r.size.width <= 0 || r.size.height <= 0) return;
+    [NSGraphicsContext saveGraphicsState];
+    NSRectClip(r);
+    fillRound(r, 8, [NSColor.labelColor colorWithAlphaComponent:TMDrawingIsDark() ? 0.07 : 0.05]);
+    CGFloat x = NSMinX(r) + kTilePadX;
+    CGFloat top = NSMinY(r) + kTilePadY;
+    CGFloat inner = MAX(0, NSWidth(r) - 2 * kTilePadX);
+    NSString *head = [(label ?: @"") uppercaseStringWithLocale:TMLocale()];
+    drawTileLine(head, tileLabelAttrs(), x, top, inner, labelH);
+    drawTileLine(value, tileValueAttrs(valueColor), x, top + labelH, inner, valueH);
+    drawTileLine(detail, tileDetailAttrs(detailColor), x, top + labelH + valueH, inner, detailH);
+    [NSGraphicsContext restoreGraphicsState];
+}
+
+static void tileRowRects(NSInteger n, CGFloat y, CGFloat W, CGFloat h, NSRect *out) {
+    if (n < 1) return;
+    CGFloat tileW = MAX(0, (W - (n - 1) * kTileGap) / (CGFloat)n);
+    for (NSInteger i = 0; i < n; i++) {
+        CGFloat x = i * (tileW + kTileGap);
+        CGFloat w = (i == n - 1) ? MAX(0, W - x) : tileW;
+        out[i] = NSMakeRect(x, y, w, h);
     }
-    NSString *band = [NSString stringWithFormat:@"%@\u2013%@", TMPct(v.lo), TMPct(v.hi)];
-    addRun(m, TMPctLead(TML(@"; by now you should be at about "), v.expected), sentenceBody());
-    addRun(m, TMPct(v.expected), sentenceValue(nil));
-    addRun(m, @" (", sentenceBody());
-    addRun(m, band, sentenceValue(nil));
-    addRun(m, @").", sentenceBody());
-    return m;
+}
+
+// Strings the open-card tiles draw. endTone is "", "state", "orange" or "green".
+// The test binary calls this; drawDetailTiles does not keep a second copy.
+NSDictionary *TMDetailTileCopy(TMWindow *w, TMVerdict *v, BOOL known, BOOL passed,
+                               TMState st, NSDate *now, CGFloat W);
+
+NSDictionary *TMDetailTileCopy(TMWindow *w, TMVerdict *v, BOOL known, BOOL passed,
+                               TMState st, NSDate *now, CGFloat W) {
+    NSString *usedD = @"";
+    // At 100% the reset tile already says "limit reached". A rounded gap of 0
+    // is on target in every other state, so the line never says "0 more".
+    if (known && v && w.used < 100) {
+        long dist = lround(fabs(w.used - v.expected));
+        if (st == TMStateOk || dist == 0)
+            usedD = TML(@"on target");
+        else if (st == TMStateUnder || st == TMStateOver)
+            usedD = [NSString stringWithFormat:TML(st == TMStateUnder ? @"%ld less" : @"%ld more"), dist];
+    }
+
+    NSString *targetV = @"\u2013", *targetD = @"";
+    if (known && v) {
+        targetV = TMPct(v.expected);
+        targetD = [NSString stringWithFormat:TML(@"range %ld\u2013%ld"), (long)lround(v.lo), (long)lround(v.hi)];
+    }
+
+    NSString *endLabel = TML(@"at reset");
+    NSString *endV = @"\u2013";
+    NSString *endD = @"";
+    NSString *endTone = @"";
+    if (passed) {
+        endD = TML(@"resetting");
+    } else if (known && w.used >= 100) {
+        endV = TMPct(100);
+        endD = TML(@"limit reached");
+        endTone = @"state";
+    } else if (known && isnan(v.projected)) {
+        endD = TML(@"too early");
+    } else if (known && st == TMStateOver && v.exhaustAt) {
+        endLabel = TML(@"runs out");
+        endV = shortExhaust(v.exhaustAt, now);
+        NSString *clock = clockString(v.exhaustAt);
+        NSString *phrase = [NSString stringWithFormat:TML(@"runs out %@"), clock];
+        NSRect endRow[3];
+        tileRowRects(3, 0, W, 1, endRow);
+        CGFloat endInner = MAX(0, NSWidth(endRow[2]) - 2 * kTilePadX);
+        // "runs out 11:59 PM" is past the tile at 10.5pt. The clock still fits,
+        // and the label already says runs out.
+        endD = (textSize(phrase, tileDetailAttrs(nil)).width <= endInner) ? phrase : clock;
+        endTone = @"state";
+    } else if (known && !isnan(v.projected)) {
+        endV = TMPct(fmin(100.0, v.projected));
+        // Half a point rounds to 1%. Full use is only below that, in any state.
+        if (v.waste >= 0.5) {
+            endD = [NSString stringWithFormat:TML(@"waste %@"), TMPct(v.waste)];
+            endTone = @"orange";
+        } else {
+            endD = TML(@"full use");
+            endTone = @"green";
+        }
+    }
+
+    BOOL hourly = known && v && !quotaIsDaily(v);
+    BOOL havePace = known && v && w.used < 100 && w.resetAt;
+    BOOL overPace = havePace && v.state == TMStateOver;
+    NSString *paceLabel = TML(overPace ? (hourly ? @"max per hour" : @"max per day")
+                                       : (hourly ? @"per hour" : @"per day"));
+    NSString *paceV = @"\u2013", *paceD = @"";
+    if (havePace) {
+        paceV = TMPct(quotaRate(v));
+        paceD = TML(overPace ? @"to last until reset" : @"to reach 100%");
+    }
+
+    NSString *resetV = @"\u2013";
+    NSString *resetD = TML(@"unknown");
+    if (w.resetAt) {
+        NSTimeInterval left = windowLeft(w, now);
+        resetV = dhm(left);
+        NSString *count = dhms(left);
+        NSString *date = resetDate(w.resetAt, now);
+        NSString *full = date.length ? [NSString stringWithFormat:@"%@ \u00B7 %@", date, count] : count;
+        NSRect row2[2];
+        tileRowRects(2, 0, W, 1, row2);
+        CGFloat inner = MAX(0, NSWidth(row2[1]) - 2 * kTilePadX);
+        // Date drops first. The countdown stays whole.
+        resetD = (textSize(full, tileDetailAttrs(nil)).width <= inner) ? full : count;
+    }
+    return @{ @"used": usedD, @"targetValue": targetV, @"targetDetail": targetD,
+              @"endLabel": endLabel, @"endValue": endV, @"endDetail": endD, @"endTone": endTone,
+              @"paceLabel": paceLabel, @"paceValue": paceV, @"paceDetail": paceD,
+              @"resetValue": resetV, @"resetDetail": resetD };
+}
+
+// Row 1 is three equal tiles. Row 2 is the pace and the reset, two tiles.
+// A passed reset keeps only row 1; the headline stays underneath, as before.
+static CGFloat drawDetailTiles(TMWindow *w, TMVerdict *v, BOOL known, BOOL passed,
+                               TMState st, NSColor *sc, NSDate *now,
+                               CGFloat y, CGFloat W, BOOL draw) {
+    CGFloat labelH = 0, valueH = 0, detailH = 0;
+    CGFloat rowH = tileRowHeight(&labelH, &valueH, &detailH);
+    NSDictionary *c = TMDetailTileCopy(w, v, known, passed, st, now, W);
+    NSColor *usedC = (known && v) ? sc : NSColor.labelColor;
+    NSString *tone = c[@"endTone"];
+    NSColor *endC = [tone isEqualToString:@"state"] ? sc : NSColor.labelColor;
+    NSColor *endDC = [tone isEqualToString:@"orange"] ? NSColor.systemOrangeColor
+                    : [tone isEqualToString:@"green"] ? NSColor.systemGreenColor : nil;
+    NSRect row[3];
+    tileRowRects(3, y, W, rowH, row);
+    drawStatTile(row[0], TML(@"used"), TMPct(w.used), usedC, c[@"used"], usedC, labelH, valueH, detailH, draw);
+    drawStatTile(row[1], TML(@"target"), c[@"targetValue"], nil, c[@"targetDetail"], nil, labelH, valueH, detailH, draw);
+    drawStatTile(row[2], c[@"endLabel"], c[@"endValue"], endC, c[@"endDetail"], endDC, labelH, valueH, detailH, draw);
+    if (passed) return rowH;
+    NSRect row2[2];
+    tileRowRects(2, y + rowH + kTileGap, W, rowH, row2);
+    drawStatTile(row2[0], c[@"paceLabel"], c[@"paceValue"], nil, c[@"paceDetail"], nil, labelH, valueH, detailH, draw);
+    drawStatTile(row2[1], TML(@"reset"), c[@"resetValue"], nil, c[@"resetDetail"], nil, labelH, valueH, detailH, draw);
+    return rowH + kTileGap + rowH;
 }
 
 // Kind, countdown and pie pinned to the right edge. Color does not affect the width.
@@ -1087,33 +1166,6 @@ static void drawTrendChart(NSArray<TMSample *> *points, TMSample *latest, double
     }
 }
 
-// Up to 8 closing values. Fixed 18pt row so measuring and drawing stay the same height.
-static CGFloat drawPastPeriods(NSArray<NSNumber *> *finals, CGFloat y, CGFloat W, BOOL draw) {
-    if (!finals.count) return 0;
-    NSArray<NSNumber *> *shown = finals.count > 8
-        ? [finals subarrayWithRange:NSMakeRange(finals.count - 8, 8)] : finals;
-    if (!draw) return 18;
-    NSString *label = TML(@"Past periods");
-    NSDictionary *la = kvKeyAttrs();
-    NSString *last = TMPct(shown.lastObject.doubleValue);
-    NSDictionary *va = attrs(10.5, NSFontWeightRegular, TMSecondaryTextColor(), YES, NSLineBreakByClipping, NSTextAlignmentLeft);
-    NSSize ls = textSize(label, la), vs = textSize(last, va);
-    drawText(label, la, 0, y + (18 - ls.height) / 2.0, YES);
-    CGFloat x = ceil(ls.width) + 8;
-    for (NSNumber *n in shown) {
-        double u = n.doubleValue;
-        if (!isfinite(u) || u < 0) u = 0;
-        if (u > 100) u = 100;
-        CGFloat h = 18.0 * u / 100.0;
-        if (h > 0) fillRound(NSMakeRect(x, y + (18.0 - h), 10, h), 1.5, TMSecondaryTextColor());
-        x += 10 + 4;
-    }
-    x = x - 4 + 6;
-    if (x + vs.width > W) x = MAX(0, W - vs.width);
-    drawText(last, va, x, y + (18 - vs.height) / 2.0, YES);
-    return 18;
-}
-
 @interface TMPanelView ()
 - (void)toggleProviderKey:(NSString *)key;
 @end
@@ -1134,7 +1186,6 @@ static CGFloat drawPastPeriods(NSArray<NSNumber *> *finals, CGFloat y, CGFloat W
     NSString *_tipSignature;
     NSString *_cachedAdvice;
     NSArray<TMSample *> *_cachedSamples;
-    NSArray<NSNumber *> *_cachedFinals;
     BOOL _cachedAdviceSet, _cachedSamplesSet;
 }
 
@@ -1593,19 +1644,17 @@ static CGFloat percentOutsideX(CGFloat baseX, CGFloat textW, CGFloat textH,
     return _cachedAdvice;
 }
 
-// Samples and closed periods are read once per card. A refresh builds a new card.
+// Samples are read once per card. A refresh builds a new card.
 - (void)ensureTrendCacheFor:(TMProvider *)p window:(TMWindow *)w {
     if (_cachedSamplesSet) return;
     _cachedSamplesSet = YES;
     _cachedSamples = @[];
-    _cachedFinals = @[];
     if (!p.key.length) return;
     if (w.resetAt && w.period > 0)
         _cachedSamples = [TMSamples samplesForKey:p.key reset:w.resetAt period:w.period] ?: @[];
-    _cachedFinals = [TMHistory finalsForKey:p.key] ?: @[];
 }
 
-// Sentences inside the details box. Returns the content height (no padding).
+// Tiles, then the trend. Returns the content height (no padding).
 // Kimi's 5-hour window stays the ring in the foot row. The provider note, if any, is last.
 - (CGFloat)layoutDetailsContentAtY:(CGFloat)y width:(CGFloat)W provider:(TMProvider *)p
                             window:(TMWindow *)w verdict:(TMVerdict *)v state:(TMState)st
@@ -1614,27 +1663,17 @@ static CGFloat percentOutsideX(CGFloat baseX, CGFloat textW, CGFloat textH,
     BOOL stale = [p isStaleAt:now];
     BOOL known = st != TMStateUnknown && !stale;
     NSLocale *loc = TMLocale();
-    y += drawKVHead([TML(@"Now") uppercaseStringWithLocale:loc], y, draw);
-    y += 3;
-    y += drawAttr(nowSentence(w, v, known), y, W, draw);
-    y += 8;
-    y += drawKVHead([TML(@"Until reset") uppercaseStringWithLocale:loc], y, draw);
-    y += 3;
-    if (known) {
-        y += drawAttr(projectionSentence(w, v, st, sc, now), y, W, draw);
-        y += 6;
-        y += drawAttr(paceSentence(w, v, now), y, W, draw);
-    } else if (w.resetAt && now && [w.resetAt timeIntervalSinceDate:now] <= 0) {
+    BOOL passed = w.resetAt && now && [w.resetAt timeIntervalSinceDate:now] <= 0;
+    y += drawDetailTiles(w, v, known, passed, st, sc, now, y, W, draw);
+    if (passed) {
         // Already reset: the verdict headline, not a sentence that announces a future reset.
-        NSMutableAttributedString *passed = [NSMutableAttributedString new];
-        addRun(passed, v.headline, sentenceBody());
-        y += drawAttr(passed, y, W, draw);
-    } else {
-        NSTimeInterval left = w.resetAt ? windowLeft(w, now) : 0;
-        y += drawAttr(resetSentence(w.resetAt, now, left), y, W, draw);
+        y += 8;
+        NSMutableAttributedString *line = [NSMutableAttributedString new];
+        addRun(line, v.headline, sentenceBody());
+        y += drawAttr(line, y, W, draw);
     }
 
-    y += 8;
+    y += 10;
     y += drawKVHead([TML(@"Trend") uppercaseStringWithLocale:loc], y, draw);
     y += 3;
     [self ensureTrendCacheFor:p window:w];
@@ -1669,10 +1708,6 @@ static CGFloat percentOutsideX(CGFloat baseX, CGFloat textW, CGFloat textH,
     } else {
         if (draw) drawTrendChart(points, cur, startT, endT, nowT, self.tolerance, nowIn, stale, st, y, W);
         y += 56;
-    }
-    if (_cachedFinals.count) {
-        y += 4;
-        y += drawPastPeriods(_cachedFinals, y, W, draw);
     }
 
     y += 7;

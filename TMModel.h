@@ -104,8 +104,12 @@ void TMSetSupportDirectoryOverride(NSString *path);
 // The record is stored under "<key>|<window label>". A legacy entry under the plain key is adopted
 // by the first window whose period matches it (±25%), then kept under that window key; until then it stays.
 // The read-decide-write holds an exclusive flock on alerts.lock in the support directory
-// (~/Library/Application Support/Tokenmaxxing) and re-reads defaults from disk inside the lock.
-// If the lock cannot be opened, the decision still runs. The lock is not held across delivery.
+// (~/Library/Application Support/Tokenmaxxing) and re-reads defaults from disk inside the lock,
+// including the notifications switch: when that switch is off, nothing is recorded and the result
+// is empty. If another instance holds the lock for ~2 s, this round skips the decision, the write,
+// and delivery; the next update tries again. If the lock cannot be opened, or flock fails for any
+// other reason, the round decides without the lock and still records before delivery (one log per
+// app run). The lock is not held across delivery.
 + (NSDictionary<NSString *, NSArray<NSString *> *> *)alertsForProviders:(NSArray<TMProvider *> *)ps
                                                              tolerance:(double)tol now:(NSDate *)now
                                                               defaults:(NSUserDefaults *)defaults;
@@ -125,9 +129,6 @@ void TMSetSupportDirectoryOverride(NSString *path);
 
 // Formatting in the current UI language.
 NSString *TMPct(double v);                 // "4.5%" / "4,5%"
-// Lead before TMPct. Italian rewrites a trailing "il "/"al " to match the number
-// ("l'8%", "all'80%", "lo 0%"). Other languages return `lead` unchanged.
-NSString *TMPctLead(NSString *lead, double pct);
 NSString *TMWhen(NSDate *d, NSDate *now);  // "tonight at 21:30", "tomorrow at 9:00", "on Dec 7"
 NSString *TMUntil(NSDate *d, NSDate *now); // "until Dec 8", "until 21:30"
 NSString *TMDuration(NSTimeInterval s);    // "13 d 18 h", "3 h 59 min"

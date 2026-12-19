@@ -20,27 +20,8 @@ NSString *TMPct(double v) {
     return TMItalian() ? [s stringByReplacingOccurrencesOfString:@"." withString:@","] : s;
 }
 
-// Italian elides before a vowel sound (1, 8, 11, 80–89, 800–899) and uses
-// "lo"/"allo" before zero ("lo 0%", "allo 0,4%"). The whole number is the
-// integer prefix of the string TMPct prints, before ',' or '.' ("0,4" → 0).
-NSString *TMPctLead(NSString *lead, double pct) {
-    if (!lead || !TMItalian() || !isfinite(pct)) return lead;
-    BOOL al = [lead hasSuffix:@"al "];
-    if (!al && ![lead hasSuffix:@"il "]) return lead;
-    NSInteger whole = [TMPct(pct) integerValue];
-    BOOL vowel = whole == 1 || whole == 8 || whole == 11
-        || (whole >= 80 && whole <= 89) || (whole >= 800 && whole <= 899);
-    NSString *art = vowel ? (al ? @"all'" : @"l'")
-                          : whole == 0 ? (al ? @"allo " : @"lo ")
-                                       : (al ? @"al " : @"il ");
-    NSString *was = al ? @"al " : @"il ";
-    if ([art isEqualToString:was]) return lead;
-    return [[lead substringToIndex:lead.length - was.length] stringByAppendingString:art];
-}
-
 NSInteger TMDayDistance(NSDate *d, NSDate *now);
 BOOL TMDayElides(NSDate *d);
-NSString *TMSpokenWhen(NSDate *d, NSDate *now, BOOL withClock);
 
 static NSString *timeOf(NSDate *d) {
     NSDateFormatter *f = [NSDateFormatter new];
@@ -53,7 +34,7 @@ static NSString *timeOf(NSDate *d) {
 
 // Month and day names follow the UI language. English keeps the Mac's region
 // (en_IT → "December"); Italian is it_IT. Clocks and numerals stay on TMLocale().
-static NSLocale *nameLocale(void) {
+NSLocale *nameLocale(void) {
     if (TMItalian()) return [NSLocale localeWithLocaleIdentifier:@"it_IT"];
     NSString *region = [NSLocale componentsFromLocaleIdentifier:NSLocale.currentLocale.localeIdentifier][NSLocaleCountryCode];
     if (!region.length) return [NSLocale localeWithLocaleIdentifier:@"en"];
@@ -73,19 +54,6 @@ static NSString *dayOf(NSDate *d) {   // English: "Dec 8" / "8 Dec"; Italian: "8
     return [[f stringFromDate:d] stringByReplacingOccurrencesOfString:@" " withString:@"\u00A0"];
 }
 
-// "8 December" / "8 dicembre" in the UI language. Day first in both.
-// U+00A0 keeps the day and the month on one line.
-static NSString *dayMonth(NSDate *d) {
-    NSDateFormatter *f = [NSDateFormatter new];
-    f.locale = nameLocale();
-    NSCalendar *cal = [NSCalendar.currentCalendar copy];
-    cal.timeZone = NSTimeZone.localTimeZone;
-    f.calendar = cal;
-    f.timeZone = NSTimeZone.localTimeZone;
-    f.dateFormat = @"d\u00A0MMMM";
-    return [f stringFromDate:d];
-}
-
 // Whole days from today's local midnight to `d`'s. 0 = today, 1 = tomorrow.
 NSInteger TMDayDistance(NSDate *d, NSDate *now) {
     if (!d) return NSIntegerMax;
@@ -102,17 +70,6 @@ BOOL TMDayElides(NSDate *d) {
     if (!d) return NO;
     NSInteger day = [NSCalendar.currentCalendar component:NSCalendarUnitDay fromDate:d];
     return day == 1 || day == 8 || day == 11;
-}
-
-// Today and tomorrow lead with the clock ("21:40 today", "21:40 di oggi").
-// A later day is "8 December", plus the clock when `withClock` (an exhaustion instant).
-NSString *TMSpokenWhen(NSDate *d, NSDate *now, BOOL withClock) {
-    if (!d) return @"";
-    NSInteger days = TMDayDistance(d, now);
-    if (days == 0) return [NSString stringWithFormat:TML(@"%@ today"), timeOf(d)];
-    if (days == 1) return [NSString stringWithFormat:TML(@"%@ tomorrow"), timeOf(d)];
-    if (!withClock) return dayMonth(d);
-    return [NSString stringWithFormat:@"%@ %@ %@", dayMonth(d), TML(@"at"), timeOf(d)];
 }
 
 NSString *TMWhen(NSDate *d, NSDate *now) {
@@ -236,7 +193,8 @@ static const NSTimeInterval kTMStaleAfter = 2 * 3600;
     v.strong = longWindow && v.state == TMStateUnder && left <= 12 * 3600 && remaining >= 20;
 
     NSString *when = TMWhen(w.resetAt, now);
-    BOOL daily = left > 2 * 86400;
+    // Same cut as the quota pill: a day or more left is per day, otherwise per hour.
+    BOOL daily = v.timeLeft >= 86400;
     switch (v.state) {
         case TMStateUnder:
             if (v.strong)
@@ -292,6 +250,8 @@ void TMSetSupportDirectoryOverride(NSString *path) {
         dir = [base stringByAppendingPathComponent:@"Tokenmaxxing"];
     }
     [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    // An older history.json stays 0644 until something rewrites it. Tighten it on use; chmod is cheap.
+    chmod([[dir stringByAppendingPathComponent:@"history.json"] fileSystemRepresentation], 0600);
     return dir;
 }
 
@@ -435,7 +395,10 @@ static NSMutableDictionary *loadHistory(void) {
 
 + (void)recordProvider:(TMProvider *)p {
     TMWindow *w = p.primaryWindow;
-    if (!w.resetAt || p.error) return;
+    NSDate *at = p.fetchedAt ?: [NSDate date];
+    // resetAt <= fetchedAt is a period already over. Recording it would replace the last real
+    // sample, and the close (sampleAt requires before >= 0) would then be lost.
+    if (!w.resetAt || p.error || [w.resetAt timeIntervalSinceDate:at] <= 0) return;
     @synchronized (self) {
         NSMutableDictionary *h = loadHistory();
         id existing = h[p.key];
@@ -459,14 +422,15 @@ static NSMutableDictionary *loadHistory(void) {
                 e[@"finals"] = f;
             }
         }
-        NSDate *at = p.fetchedAt ?: [NSDate date];
         e[@"reset"] = @(newReset);
         e[@"used"] = @(w.used);
         e[@"at"] = @(at.timeIntervalSince1970);
         e[@"period"] = @(w.period);
         h[p.key] = e;
         NSData *out = [NSJSONSerialization dataWithJSONObject:h options:NSJSONWritingPrettyPrinted error:nil];
-        [out writeToFile:historyPath() atomically:YES];
+        NSString *path = historyPath();
+        if (out && [out writeToFile:path atomically:YES])
+            chmod(path.fileSystemRepresentation, 0600);
         [TMSamples recordProvider:p];
     }
 }
@@ -571,8 +535,9 @@ static NSString *sampleFilePath(NSDate *at) {
 static BOOL appendUTF8(NSString *path, NSString *line) {
     NSData *row = [line dataUsingEncoding:NSUTF8StringEncoding];
     if (!row.length) return NO;
-    int fd = open(path.fileSystemRepresentation, O_RDWR | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
+    int fd = open(path.fileSystemRepresentation, O_RDWR | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
     if (fd < 0) return NO;
+    fchmod(fd, 0600);   // same as history.json: a mode error must not drop the row
     NSData *data = row;
     struct stat st;
     char last = '\n';
@@ -596,11 +561,12 @@ static void pruneOldSampleFiles(void) {
     for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil]) {
         int y = 0, m = 0;
         if (![name isKindOfClass:NSString.class] || !parseSampleFileName(name, &y, &m)) continue;
-        if (y * 12 + m >= current - 2) continue;
         NSString *path = [dir stringByAppendingPathComponent:name];
         BOOL isDir = NO;
-        if ([NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&isDir] && !isDir)
-            [NSFileManager.defaultManager removeItemAtPath:path error:nil];
+        if (![NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&isDir] || isDir) continue;
+        chmod(path.fileSystemRepresentation, 0600);
+        if (y * 12 + m >= current - 2) continue;
+        [NSFileManager.defaultManager removeItemAtPath:path error:nil];
     }
 }
 
@@ -654,7 +620,7 @@ static NSArray<TMSample *> *capSamples(NSArray<TMSample *> *sorted) {
     if (!w.resetAt || !(w.period > 0) || !sampleKeyOK(p.key) || !isfinite(w.used)) return;
     NSDate *at = p.fetchedAt ?: [NSDate date];
     double ats = at.timeIntervalSince1970, reset = w.resetAt.timeIntervalSince1970;
-    if (!isfinite(ats) || !isfinite(reset)) return;
+    if (!isfinite(ats) || !isfinite(reset) || reset <= ats) return;
     // stringWithFormat %f is not locale-aware, so the separator stays a dot.
     NSString *line = [NSString stringWithFormat:@"%.0f,%@,%.2f,%.0f,%.0f\n", ats, p.key, w.used, reset, w.period];
     @synchronized (self) {
@@ -758,15 +724,30 @@ static NSArray<TMSample *> *capSamples(NSArray<TMSample *> *sorted) {
     return kind ? @[kind] : @[];
 }
 
-// -1: no lock (fail open). The directory is the support folder, which the app creates.
-static int alertsLock(void) {
+// One log per process when the lock cannot be used and the round decides without it.
+static void alertsLockLog(int err) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSLog(@"Tokenmaxxing: alerts.lock unavailable (%s); deciding without the lock", strerror(err));
+    });
+}
+
+// >= 0: exclusive lock held. -1 with *held YES: another instance kept it for ~2 s of EWOULDBLOCK
+// (the caller skips the round). -1 with *held NO: open() failed, or flock failed with anything
+// other than EWOULDBLOCK (the caller decides without the lock). The directory is the support folder.
+static int alertsLock(BOOL *held) {
+    if (held) *held = NO;
     NSString *path = [[TMPlanAdvisor supportDirectory] stringByAppendingPathComponent:@"alerts.lock"];
     int fd = open(path.fileSystemRepresentation, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-    if (fd < 0) return -1;
-    // Main thread: never wait on a stopped instance. Up to ~0.5 s, then fail open.
+    if (fd < 0) { alertsLockLog(errno); return -1; }
+    // Off the main thread, but a stopped instance must not stall the reader queue. Up to ~2 s, then give up.
     for (int i = 0; flock(fd, LOCK_EX | LOCK_NB) != 0; i++) {
-        if ((errno != EWOULDBLOCK && errno != EINTR) || i >= 10) { close(fd); return -1; }
-        usleep(50000);
+        int err = errno;
+        if ((err == EWOULDBLOCK || err == EINTR) && i < 40) { usleep(50000); continue; }
+        close(fd);
+        if (err == EWOULDBLOCK) { if (held) *held = YES; return -1; }
+        alertsLockLog(err);
+        return -1;
     }
     return fd;
 }
@@ -785,8 +766,15 @@ static void alertsSyncDisk(NSUserDefaults *d) {
 + (NSDictionary<NSString *, NSArray<NSString *> *> *)alertsForProviders:(NSArray<TMProvider *> *)ps
                                                              tolerance:(double)tol now:(NSDate *)now
                                                               defaults:(NSUserDefaults *)d {
-    int fd = alertsLock();
-    if (fd >= 0) alertsSyncDisk(d);
+    BOOL held = NO;
+    int fd = alertsLock(&held);
+    if (held) return @{};   // another instance held the lock for ~2 s; the next update tries again
+    alertsSyncDisk(d);
+    // kNotificationsKey in the delegate. Absent stays on (the app registers YES). Explicit NO: record nothing.
+    if ([d objectForKey:@"notifications"] && ![d boolForKey:@"notifications"]) {
+        alertsUnlock(fd);
+        return @{};
+    }
     NSDictionary *sent = [d dictionaryForKey:@"alerts.sent"] ?: @{};
     NSMutableDictionary *next = [sent mutableCopy];
     NSMutableDictionary *out = [NSMutableDictionary dictionary];
@@ -823,7 +811,7 @@ static void alertsSyncDisk(NSUserDefaults *d) {
     }
     if (changed) {
         [d setObject:next forKey:@"alerts.sent"];
-        if (fd >= 0) alertsSyncDisk(d);
+        alertsSyncDisk(d);   // also when deciding without the lock, so the record is on disk before delivery
     }
     alertsUnlock(fd);
     return out;

@@ -52,13 +52,13 @@ Hover the pill, the bar, or a ring for a short explanation. The pill says how mu
 Click a card to open its details. Only one card is open at a time.
 
 <p align="center">
-  <img src="docs/panel-open-light.png" width="360" alt="Panel in light mode with the Grok card open: sentences for how much is used and where you should be, the pace until reset, the trend chart, and the plan line">
+  <img src="docs/panel-open-light.png" width="360" alt="Panel in light mode with the Grok card open: tiles for usage, the target and the projection, the pace and the reset countdown, the trend chart, and the plan line">
   <img src="docs/panel-open-dark.png" width="360" alt="The same open card in dark mode">
 </p>
 
-- **Now**: a sentence for how much you have used. When the pace is known, it goes on with where you should be by now and the on-pace range.
-- **Until reset**: a sentence for the projection, then a sentence for the pace. The projection is the share you will reach at the current pace, with what would go to waste. Above the band it says when you run out. Early in a period it says "too early to tell". At 100% it says the limit is reached. The pace sentence is how much to use per day, or per hour when less than a day is left, to reach 100% by the reset, or the ceiling to stay under until the reset when you are above the band. Without a known pace, the section says when the window resets.
-- **Trend**: this period's usage, one point per read, against the ideal pace and its band, with a mark at now. Under it, the closing values of up to eight past periods. The chart starts with the second read; without a reset time there is no chart.
+- **Used, target, at reset**: Used is how much you have used, and how far that is from the target ("23 less", "12 more", or "on target"). Target is where you should be by now, with the on-pace range. At reset is the projection: the waste when it rounds to 1% or more, full use when it rounds to under 1%, when you run out when you are above the band (the day in the value, the time in the detail), "limit reached" at 100%, and "too early" early in a period.
+- **Per day, reset**: Per day is how much to use per day to reach 100% by the reset, or per hour when less than a day is left, or the ceiling to stay under until the reset when you are above the band. Reset is the countdown, the date, and a live seconds countdown.
+- **Trend**: this period's usage, one point per read, against the ideal pace and its band, with a mark at now. This period only, no past periods. The chart starts with the second read; without a reset time there is no chart.
 - **Plan line**: whether your plan fits, or which plan to consider and the monthly price difference. See [Plan advice](#plan-advice). Without a plan name, the card asks you to set one from ⚙︎.
 
 When Kimi's `/usage` prints a split line (`kimi … · code …`), the card shows it under the bar, as in `Split: kimi 30% · code 25%`.
@@ -92,10 +92,12 @@ The price ladders live in `TMModel.m`. You can replace them with `~/Library/Appl
 
 | Subscription | Source | Windows |
 |---|---|---|
-| Grok (`grok`) | Opens the TUI, types `/usage`, and closes it without sending a message | week |
-| Kimi Code (`kimi`) | Same as Grok, with `/usage` in the TUI | month (or week), 5 hours |
+| Grok (`grok`) | `grok usage --json` when it prints the plan, with no TUI. Grok 2.0.6 falls back to the TUI when the shell route says to run /usage inside grok, as do older builds without that command. A team-managed panel shows no individual limit, and the read fails | week |
+| Kimi Code (`kimi`) | Opens the TUI, types `/usage`, and closes it without sending a message | month (or week), 5 hours |
 | Claude (Claude Code) | `claude` TUI `/usage` is the usual source (no MCP servers, no permission prompts). ⚙︎ → Connect Claude… is an optional read-only keychain fallback, kept in memory until expiry, with no token refresh and no keychain writes | week (and 5 hours when the tool shows it) |
 | Ollama (cloud) | The local Ollama server, `GET /api/balance` | week, session |
+
+A TUI that opens on a sign-in screen is closed without typing anything, and the card says to log in from Terminal: the Enter after `/usage` would otherwise pick the highlighted sign-in method and open a browser login that dies with the process. The tools also run with `NO_OPEN_BROWSER=1`, and the whole process group is killed at the end, so nothing is left running.
 
 When the Ollama app is closed, the read starts a short-lived headless `ollama serve` (no window) and stops it after the read.
 

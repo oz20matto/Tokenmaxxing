@@ -10,6 +10,8 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <unistd.h>
+#include <errno.h>
+#include <fcntl.h>
 
 static const NSTimeInterval kDay = 86400, kHour = 3600;
 
@@ -31,17 +33,161 @@ static NSString *stripANSI(NSData *raw) {
     return [re stringByReplacingMatchesInString:s options:0 range:NSMakeRange(0, s.length) withTemplate:@"\n"];
 }
 
+// Directories findTool searches after the user setting. `name` fills ~/.name/bin.
+static NSArray<NSString *> *toolSearchDirs(NSString *name) {
+    return @[ [NSString stringWithFormat:@"~/.%@/bin", name], @"~/.kimi-code/bin", @"~/.local/bin",
+              @"/opt/homebrew/bin", @"/usr/local/bin", @"~/.bun/bin", @"~/.npm-global/bin" ];
+}
+
 // First executable found: user setting first, then common locations.
 // The app is started by launchd with a minimal PATH, so PATH is not relied on.
 static NSString *findTool(NSString *name, NSString *defaultsKey) {
     NSString *custom = [NSUserDefaults.standardUserDefaults stringForKey:defaultsKey];
     NSMutableArray *c = [NSMutableArray new];
     if (custom.length) [c addObject:custom.stringByExpandingTildeInPath];
-    for (NSString *dir in @[ [NSString stringWithFormat:@"~/.%@/bin", name], @"~/.kimi-code/bin", @"~/.local/bin",
-                             @"/opt/homebrew/bin", @"/usr/local/bin", @"~/.bun/bin", @"~/.npm-global/bin" ])
+    for (NSString *dir in toolSearchDirs(name))
         [c addObject:[dir.stringByExpandingTildeInPath stringByAppendingPathComponent:name]];
     for (NSString *p in c) if ([NSFileManager.defaultManager isExecutableFileAtPath:p]) return p;
     return nil;
+}
+
+// Child PATH, no shell: the chosen executable's directory, then toolSearchDirs, then the inherited PATH.
+// A shim `#!/usr/bin/env node` can then find node beside the tool or in those directories. No duplicates.
+static NSString *childPATH(NSString *exe, NSString *inherited) {
+    NSMutableArray<NSString *> *dirs = [NSMutableArray new];
+    NSMutableSet<NSString *> *seen = [NSMutableSet new];
+    NSMutableArray<NSString *> *src = [NSMutableArray new];
+    NSString *exeDir = exe.stringByDeletingLastPathComponent;
+    if (exeDir.length) [src addObject:exeDir];
+    for (NSString *d in toolSearchDirs(exe.lastPathComponent)) [src addObject:d.stringByExpandingTildeInPath];
+    if (inherited.length) [src addObjectsFromArray:[inherited componentsSeparatedByString:@":"]];
+    for (NSString *d in src) {
+        if (!d.length || [seen containsObject:d]) continue;
+        [seen addObject:d];
+        [dirs addObject:d];
+    }
+    return [dirs componentsJoinedByString:@":"];
+}
+
+// Sign-in screens of the TUIs (Grok 2.x "Choose a sign-in method", Claude Code "Select login method", ...).
+// Specific phrases only: the normal screens mention /login in tips, so that alone is not a match.
+static NSString *const kLoginScreen =
+    @"(?i)choose a sign-in method|select login method|\\bsign in with\\b|\\blog in with\\b|please (log|sign) ?in|"
+    @"not (logged|signed) in|open this url in a browser|waiting for the sign-in";
+
+static char **copyCStrings(NSArray<NSString *> *items, BOOL filesystem) {
+    char **out = calloc(items.count + 1, sizeof(char *));
+    for (NSUInteger i = 0; i < items.count && out; i++) {
+        const char *s = filesystem ? items[i].fileSystemRepresentation : items[i].UTF8String;
+        out[i] = strdup(s ?: "");
+    }
+    return out;
+}
+
+static void freeCStrings(char **v) {
+    if (!v) return;
+    for (char **p = v; *p; p++) free(*p);
+    free(v);
+}
+
+// Runs a command-line tool without a terminal (stdin is /dev/null, so it can never wait for input)
+// and returns stdout and stderr together. Same environment rules as readTUI. The tool is started as
+// the leader of a new process group. On timeout the group gets TERM, then a grace; after that, KILL
+// if the group still exists or the pipe is still open, so a leader that exits on TERM does not spare
+// a descendant that ignores TERM and holds stdout. After a normal exit the group gets KILL too
+// (it is usually already empty; ESRCH is ignored). The leader is reaped. NO on timeout.
+static BOOL runTool(NSString *path, NSArray<NSString *> *args, NSTimeInterval timeout, NSString **output, int *status) {
+    if (!path.length || ![NSFileManager.defaultManager isExecutableFileAtPath:path]) return NO;
+    NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
+    for (NSString *k in env.allKeys)
+        if ([k hasPrefix:@"CLAUDE"] || [k hasPrefix:@"ANTHROPIC"]) [env removeObjectForKey:k];
+    env[@"NO_OPEN_BROWSER"] = @"1";
+    env[@"PATH"] = childPATH(path, env[@"PATH"]);
+    NSMutableArray<NSString *> *pairs = [NSMutableArray arrayWithCapacity:env.count];
+    for (NSString *k in env) {
+        id v = env[k];
+        if ([v isKindOfClass:NSString.class]) [pairs addObject:[NSString stringWithFormat:@"%@=%@", k, v]];
+    }
+    NSMutableArray<NSString *> *argvItems = [NSMutableArray arrayWithObject:path];
+    if (args.count) [argvItems addObjectsFromArray:args];
+    char **argv = copyCStrings(argvItems, YES);
+    char **envp = copyCStrings(pairs, NO);
+    char *cwd = strdup(NSTemporaryDirectory().fileSystemRepresentation ?: "/tmp");
+    int fds[2] = { -1, -1 };
+    if (!argv || !envp || !cwd || pipe(fds) != 0) {
+        if (fds[0] >= 0) { close(fds[0]); close(fds[1]); }
+        freeCStrings(argv); freeCStrings(envp); free(cwd);
+        return NO;
+    }
+    // Child: only async-signal-safe calls, then exec. setpgid here and in the parent, so the
+    // group exists before the tool can spawn a helper.
+    pid_t pid = fork();
+    if (pid == 0) {
+        setpgid(0, 0);
+        chdir(cwd);
+        int devnull = open("/dev/null", O_RDONLY);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            if (devnull > STDERR_FILENO) close(devnull);
+        }
+        dup2(fds[1], STDOUT_FILENO);
+        dup2(fds[1], STDERR_FILENO);
+        if (fds[0] > STDERR_FILENO) close(fds[0]);
+        if (fds[1] > STDERR_FILENO) close(fds[1]);
+        execve(argv[0], argv, envp);
+        _exit(127);
+    }
+    int spawnErr = pid < 0 ? errno : 0;
+    if (pid > 0) setpgid(pid, pid);
+    close(fds[1]);
+    freeCStrings(argv); freeCStrings(envp); free(cwd);
+    if (pid < 0) { close(fds[0]); errno = spawnErr; return NO; }
+
+    __block int rawStatus = 0;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        int st = 0; pid_t r;
+        do { r = waitpid(pid, &st, 0); } while (r < 0 && errno == EINTR);
+        rawStatus = r > 0 ? st : -1;
+        dispatch_semaphore_signal(done);
+    });
+    __block NSData *data = nil;
+    dispatch_semaphore_t drained = dispatch_semaphore_create(0);
+    NSFileHandle *fh = [[NSFileHandle alloc] initWithFileDescriptor:fds[0] closeOnDealloc:YES];
+    // Read on another queue: a full pipe would block the tool before it exits.
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        data = [fh readDataToEndOfFile];
+        dispatch_semaphore_signal(drained);
+    });
+    BOOL finished = dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout * NSEC_PER_SEC))) == 0;
+    BOOL pipeClosed = NO;
+    if (!finished) {
+        kill(-pid, SIGTERM);
+        kill(pid, SIGTERM);
+        BOOL reaped = dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0;
+        errno = 0;
+        BOOL groupGone = kill(-pid, 0) == -1 && errno == ESRCH;
+        pipeClosed = dispatch_semaphore_wait(drained, DISPATCH_TIME_NOW) == 0;
+        // Leader exit is not enough: a descendant may ignore TERM and hold the pipe.
+        if (!groupGone || !pipeClosed) {
+            kill(-pid, SIGKILL);
+            kill(pid, SIGKILL);
+            if (!reaped) dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
+            // A reparented descendant stays in the group until it is reaped.
+            for (int i = 0; i < 50; i++) {
+                errno = 0;
+                if (kill(-pid, 0) == -1 && errno == ESRCH) break;
+                usleep(10000);
+            }
+        }
+    }
+    // A helper that survived would keep the pipe open: do not wait for it forever.
+    BOOL got = pipeClosed || dispatch_semaphore_wait(drained, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0;
+    if (output) *output = got && data ? ([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"") : @"";
+    if (status) *status = (finished && WIFEXITED(rawStatus)) ? WEXITSTATUS(rawStatus) : -1;
+    // Normal exit: the group is usually already empty. KILL anyway so nothing is left; ESRCH is ignored.
+    if (finished) kill(-pid, SIGKILL);
+    return finished;
 }
 
 // Opens a TUI in a pseudo-terminal, types /usage and reads until `done` shows up
@@ -51,14 +197,18 @@ static NSString *findTool(NSString *name, NSString *defaultsKey) {
 // started from a terminal session behaves like one started from the menu bar.
 // settle > 0: once `done` shows up, keep reading up to `settle` seconds more (stopping early on
 // `settleStop`), for TUIs that draw a saved value first and report the refresh outcome later.
+// needsLogin: set when the TUI shows a sign-in screen. Nothing is typed then: the Enter after /usage
+// would pick the highlighted sign-in method and start a browser login that dies with the process.
 static NSString *readTUI(NSString *path, NSArray<NSString *> *args, NSTimeInterval startWait, NSString *done, BOOL dismissDialogs,
-                         NSTimeInterval settle, NSString *settleStop) {
+                         NSTimeInterval settle, NSString *settleStop, BOOL *needsLogin) {
+    if (needsLogin) *needsLogin = NO;
     NSMutableArray<NSString *> *all = [NSMutableArray arrayWithObject:path];
     [all addObjectsFromArray:args];
     // Everything the child needs is prepared before the fork.
     char **argv = calloc(all.count + 1, sizeof(char *));
     for (NSUInteger i = 0; i < all.count; i++) argv[i] = strdup(all[i].fileSystemRepresentation);
     char *cwd = strdup(NSTemporaryDirectory().fileSystemRepresentation);
+    char *pathEnv = strdup(childPATH(path, NSProcessInfo.processInfo.environment[@"PATH"]).UTF8String ?: "");
     NSMutableArray<NSString *> *drop = [NSMutableArray new];
     for (NSString *k in NSProcessInfo.processInfo.environment)
         if ([k hasPrefix:@"CLAUDE"] || [k hasPrefix:@"ANTHROPIC"]) [drop addObject:k];
@@ -72,6 +222,9 @@ static NSString *readTUI(NSString *path, NSArray<NSString *> *args, NSTimeInterv
         chdir(cwd);
         for (char **u = unset; *u; u++) unsetenv(*u);
         setenv("TERM", "xterm-256color", 1);
+        // Grok (Cursor-based since 2.0) opens a browser sign-in page on its own when it is logged out.
+        setenv("NO_OPEN_BROWSER", "1", 1);
+        if (pathEnv && *pathEnv) setenv("PATH", pathEnv, 1);
         // Do NOT set CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC here: it would skip Claude Code's
         // 1-token "quota" message at start, but it also makes /usage fail ("Failed to load usage
         // data"), which then only shows a cached value for about a day (Claude Code 2.1.220).
@@ -79,7 +232,7 @@ static NSString *readTUI(NSString *path, NSArray<NSString *> *args, NSTimeInterv
         _exit(127);
     }
     for (NSUInteger i = 0; i < all.count; i++) free(argv[i]);
-    free(argv); free(cwd);
+    free(argv); free(cwd); free(pathEnv);
     for (char **u = unset; *u; u++) free(*u);
     free(unset);
     if (pid < 0) return nil;
@@ -115,7 +268,16 @@ static NSString *readTUI(NSString *path, NSArray<NSString *> *args, NSTimeInterv
         return YES;
     };
 
-    if (readFor(startWait, nil)) {
+    NSRegularExpression *login = [NSRegularExpression regularExpressionWithPattern:kLoginScreen options:0 error:nil];
+    BOOL (^onLoginScreen)(void) = ^BOOL {
+        NSString *t = stripANSI(buf);
+        NSString *tail = t.length > 3000 ? [t substringFromIndex:t.length - 3000] : t;
+        return [login firstMatchInString:tail options:0 range:NSMakeRange(0, tail.length)] != nil;
+    };
+    BOOL alive = readFor(startWait, nil);
+    if (alive && onLoginScreen()) {
+        if (needsLogin) *needsLogin = YES;
+    } else if (alive) {
         NSRegularExpression *dialog = [NSRegularExpression regularExpressionWithPattern:@"Esc to cancel|Enter to confirm" options:0 error:nil];
         for (int i = 0; dismissDialogs && i < 3; i++) {
             NSString *t = stripANSI(buf);
@@ -124,14 +286,24 @@ static NSString *readTUI(NSString *path, NSArray<NSString *> *args, NSTimeInterv
             write(fd, "\x1b", 1);
             readFor(1.5, nil);
         }
-        write(fd, "/usage", 6);
-        if (readFor(1.5, nil)) {
-            write(fd, "\r", 1);
-            if (readFor(14, doneRe) && sawDone && settle > 0) readFor(settle, settleRe);
+        if (onLoginScreen()) {
+            if (needsLogin) *needsLogin = YES;
+        } else {
+            write(fd, "/usage", 6);
+            // The sign-in screen can also show up late (after a failed silent refresh): no Enter then.
+            if (readFor(1.5, nil) && !onLoginScreen()) {
+                write(fd, "\r", 1);
+                if (readFor(14, doneRe) && sawDone && settle > 0) readFor(settle, settleRe);
+            } else if (needsLogin && onLoginScreen()) {
+                *needsLogin = YES;
+            }
         }
     }
     // Close the master side first: a process exiting with unread output in the terminal
     // would hang while closing and waitpid would never return.
+    // forkpty makes the child a session and process-group leader: the whole group is killed, so a
+    // helper the TUI started (or a copy it re-launched) is not left orphaned on the closed terminal.
+    kill(-pid, SIGKILL);
     kill(pid, SIGKILL);
     close(fd);
     int st;
@@ -199,9 +371,19 @@ static TMProvider *failed(NSString *key, NSString *name, NSString *error) {
 
 @implementation TMReaders
 
++ (BOOL)runTool:(NSString *)path args:(NSArray<NSString *> *)args timeout:(NSTimeInterval)timeout output:(NSString **)output status:(int *)status {
+    return runTool(path, args, timeout, output, status);
+}
+
 + (NSTimeInterval)parseDuration:(NSString *)s {
+    if (!s.length) return 0;
+    // The whole string must be duration components. "1.5h" is 1.5 hours; leftover text is rejected.
+    NSRegularExpression *whole = [NSRegularExpression regularExpressionWithPattern:
+        @"^\\s*(?:\\d+(?:\\.\\d+)?\\s*[dhms]\\s*)+$" options:0 error:nil];
+    if (![whole firstMatchInString:s options:0 range:NSMakeRange(0, s.length)]) return 0;
     NSTimeInterval t = 0;
-    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"(\\d+)\\s*([dhms])" options:0 error:nil];
+    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:
+        @"(\\d+(?:\\.\\d+)?)\\s*([dhms])" options:0 error:nil];
     for (NSTextCheckingResult *m in [re matchesInString:s options:0 range:NSMakeRange(0, s.length)]) {
         double n = [[s substringWithRange:[m rangeAtIndex:1]] doubleValue];
         unichar u = [s characterAtIndex:[m rangeAtIndex:2].location];
@@ -244,20 +426,84 @@ static TMProvider *failed(NSString *key, NSString *name, NSString *error) {
     return p;
 }
 
+// `grok usage --json` (Grok 2.x): {"status":"ok","plan":"Ultra","period":"weekly","usedPercent":81.5,
+// "resetsAt":"2026-12-01T14:42:56Z",...}. Missing or unknown fields fail the read instead of guessing.
+// A finite usedPercent from 0 through 1000 is stored as reported, including values above 100.
++ (TMProvider *)parseGrokUsageJSON:(NSDictionary *)json now:(NSDate *)now {
+    if (![json[@"status"] isEqual:@"ok"]) return failed(@"grok", @"Grok", TML(@"Grok limits not readable"));
+    NSNumber *used = finiteNumber(json[@"usedPercent"], 0, 1000);
+    if (!used) return failed(@"grok", @"Grok", TML(@"Grok limits not readable"));
+    id rawPeriod = json[@"period"];
+    if (![rawPeriod isKindOfClass:NSString.class]) return failed(@"grok", @"Grok", TML(@"Grok limits not readable"));
+    NSString *period = rawPeriod;
+    NSDate *reset = isoDate(json[@"resetsAt"]);
+    // A reset already reached is not a reading: no windows, so the card keeps its previous numbers.
+    if (reset && [reset timeIntervalSinceDate:now] <= 0)
+        return failed(@"grok", @"Grok", TML(@"Grok limits not readable"));
+    TMWindow *w = nil;
+    if ([period isEqualToString:@"monthly"]) {
+        NSTimeInterval len = 30 * kDay;
+        if (reset) {
+            NSDate *start = [NSCalendar.currentCalendar dateByAddingUnit:NSCalendarUnitMonth value:-1 toDate:reset options:0];
+            len = [reset timeIntervalSinceDate:start];
+        }
+        w = [TMWindow label:@"Month" used:used.doubleValue reset:reset period:len primary:YES];
+    } else if ([period isEqualToString:@"weekly"]) {
+        w = [TMWindow label:@"Week" used:used.doubleValue reset:reset period:7 * kDay primary:YES];
+    } else {
+        return failed(@"grok", @"Grok", TML(@"Grok limits not readable"));
+    }
+    TMProvider *p = [TMProvider new];
+    p.key = @"grok"; p.name = @"Grok"; p.fetchedAt = now; p.windows = @[ w ];
+    p.plan = [json[@"plan"] isKindOfClass:NSString.class] ? json[@"plan"] : nil;
+    if (!reset) p.error = TML(@"Grok reset time not readable");
+    return p;
+}
+
 + (TMProvider *)readGrok {
     NSString *path = findTool(@"grok", @"grokPath");
     if (!path) return failed(@"grok", @"Grok", TML(@"grok CLI not found"));
-    NSString *t = readTUI(path, @[@"--no-alt-screen"], 8, @"Resets:\\s*[A-Z][a-z]+ \\d{1,2},?\\s*\\d{1,2}:\\d{2}", NO, 0, nil);
+    // Grok 2.x prints the plan's limit without a TUI and never starts a sign-in from here: logged out,
+    // it only prints an error. The TUI is kept for older builds that lack the `usage` command, and for
+    // the 2.0.6 shell route that tells you to run /usage inside grok.
+    NSString *out = nil; int status = 0;
+    if (!runTool(path, @[@"usage", @"--json"], 25, &out, &status))
+        return failed(@"grok", @"Grok", TML(@"Grok did not answer in time, retrying next round"));
+    NSRange brace = [out rangeOfString:@"{"];
+    if (brace.location != NSNotFound) {
+        id j = [NSJSONSerialization JSONObjectWithData:[[out substringFromIndex:brace.location] dataUsingEncoding:NSUTF8StringEncoding]
+                                               options:0 error:nil];
+        if ([j isKindOfClass:NSDictionary.class]) return [self parseGrokUsageJSON:j now:[NSDate date]];
+    }
+    if (firstMatch(out, kLoginScreen, 0))
+        return failed(@"grok", @"Grok", TML(@"Grok is not signed in: run `grok login` in Terminal"));
+    // Any other answer without JSON falls back to the TUI: builds without `usage`, the shell route
+    // ("can't show your plan's usage here yet. Run /usage inside grok", exit 1 on 1.0.106 and 2.0.6),
+    // a background service too old to report usage, or wording that changes. readTUI types nothing
+    // on a sign-in screen, so the fallback cannot start a login.
+    // That panel shows the limit, unless it is team-managed and has no individual numbers.
+    BOOL needsLogin = NO;
+    NSString *t = readTUI(path, @[@"--no-alt-screen"], 8, @"Resets:\\s*[A-Z][a-z]+ \\d{1,2},?\\s*\\d{1,2}:\\d{2}", NO, 0, nil, &needsLogin);
+    if (needsLogin) return failed(@"grok", @"Grok", TML(@"Grok is not signed in: run `grok login` in Terminal"));
     return [self parseGrok:t ?: @"" now:[NSDate date]];
 }
 
 #pragma mark Kimi
 
 static TMWindow *kimiWindow(NSString *text, NSString *title, NSString *label, NSDate *now, BOOL primary, NSTimeInterval period) {
-    NSString *pat = [NSString stringWithFormat:@"%@[\\s\\S]{0,200}?(\\d+(?:\\.\\d+)?)%%\\s*used[\\s\\S]{0,80}?resets in\\s*([^\\n]+)", title];
-    NSString *pct = firstMatch(text, pat, 1), *dur = firstMatch(text, pat, 2);
+    // The section ends at the next window title, so "resets in" cannot come from another window.
+    NSRange at = [text rangeOfString:title];
+    if (at.location == NSNotFound) return nil;
+    NSUInteger from = NSMaxRange(at), end = text.length;
+    for (NSString *stop in @[ @"Monthly limit", @"Weekly limit", @"5h limit" ]) {
+        NSRange hit = [text rangeOfString:stop options:0 range:NSMakeRange(from, text.length - from)];
+        if (hit.location != NSNotFound && hit.location < end) end = hit.location;
+    }
+    NSString *section = [text substringWithRange:NSMakeRange(from, end - from)];
+    NSString *pct = firstMatch(section, @"(\\d+(?:\\.\\d+)?)%\\s*used", 1);
     if (!pct) return nil;
     // "resets in soon" matches the text but parses as 0: keep the window, leave the reset unknown.
+    NSString *dur = firstMatch(section, @"%\\s*used[\\s\\S]{0,80}?resets in\\s*([^\\n]+)", 1);
     NSDate *reset = nil;
     if (dur) {
         NSTimeInterval secs = [TMReaders parseDuration:dur];
@@ -289,7 +535,9 @@ static TMWindow *kimiWindow(NSString *text, NSString *title, NSString *label, NS
 + (TMProvider *)readKimi {
     NSString *path = findTool(@"kimi", @"kimiPath");
     if (!path) return failed(@"kimi", @"Kimi", TML(@"kimi CLI not found"));
-    NSString *t = readTUI(path, @[], 10, @"Monthly limit[\\s\\S]*resets in[^\\n]+\\n", NO, 0, nil);
+    BOOL needsLogin = NO;
+    NSString *t = readTUI(path, @[], 10, @"Monthly limit[\\s\\S]*resets in[^\\n]+\\n", NO, 0, nil, &needsLogin);
+    if (needsLogin) return failed(@"kimi", @"Kimi", TML(@"Kimi is not signed in: run `kimi` in Terminal and log in"));
     return [self parseKimi:t ?: @"" now:[NSDate date]];
 }
 
@@ -331,6 +579,7 @@ static NSTask *launchOllamaWatchdog(NSString *bin, int port) {
     env[@"OLLAMA_HOST"] = [NSString stringWithFormat:@"127.0.0.1:%d", port];
     // A server started only to read must not prune a download still in progress.
     env[@"OLLAMA_NOPRUNE"] = @"1";
+    env[@"PATH"] = childPATH(bin, env[@"PATH"]);
     task.environment = env;
     NSFileHandle *devNull = NSFileHandle.fileHandleWithNullDevice;
     task.standardOutput = devNull;
@@ -625,9 +874,11 @@ static const NSTimeInterval kClaudeRefreshWait = 6;
     NSString *path = findTool(@"claude", @"claudePath");
     if (!path) return failed(@"claude", @"Claude", TML(@"claude CLI not found"));
     // No MCP servers and no permission prompts: the session only has to show /usage, then it is killed.
+    BOOL needsLogin = NO;
     NSString *t = readTUI(path, @[@"--strict-mcp-config", @"--mcp-config", @"{\"mcpServers\":{}}", @"--permission-mode", @"default"],
                           10, @"Current\\s+week[\\s\\S]*?Resets\\s+[A-Z][a-z]{2,8}\\s+\\d{1,2}\\s+at\\s+\\d{1,2}(:\\d{2})?\\s?[ap]m", YES,
-                          kClaudeRefreshWait, kClaudeRefreshNote);
+                          kClaudeRefreshWait, kClaudeRefreshNote, &needsLogin);
+    if (needsLogin) return failed(@"claude", @"Claude", TML(@"No Claude Code login: run `claude` in Terminal and use /login"));
     TMProvider *p = [self parseClaudeTUI:t ?: @"" now:[NSDate date]];
     if (p.windows.count && !p.plan.length) {
         // readTUI starts the CLI without CLAUDE_* variables, so it uses ~/.claude.json too.

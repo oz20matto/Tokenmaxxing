@@ -28,6 +28,7 @@ static NSString *enabledKey(NSString *k) { return [@"enabled." stringByAppending
 @property (strong) dispatch_queue_t queue;
 @property (strong) NSDate *updatedAt;
 @property (assign) BOOL busy;
+@property (assign) BOOL refreshPending;   // refresh asked while busy: run once when this round ends
 @end
 
 @implementation TMAppDelegate
@@ -93,7 +94,8 @@ static NSString *enabledKey(NSString *k) { return [@"enabled." stringByAppending
 }
 
 - (void)refresh {
-    if (self.busy) return;
+    if (self.busy) { self.refreshPending = YES; return; }
+    self.refreshPending = NO;
     self.busy = YES;
     [self updateUI];
     NSArray *keys = [self enabledKeys];
@@ -114,6 +116,7 @@ static NSString *enabledKey(NSString *k) { return [@"enabled." stringByAppending
             self.busy = NO;
             self.updatedAt = [NSDate date];
             [self updateUI];
+            if (self.refreshPending) [self refresh];
         });
     });
 }
@@ -150,25 +153,33 @@ static NSString *enabledKey(NSString *k) { return [@"enabled." stringByAppending
         [self evaluateAlerts:ps tolerance:tol now:now];
 }
 
-// Decide on the main thread (the record is stored before anything is sent), then ask and send.
+// Record on the reader queue before any request exists. Delivery is requested back on the main thread.
+// A denied or failed delivery is not retried: the record is already stored.
 - (void)evaluateAlerts:(NSArray<TMProvider *> *)ps tolerance:(double)tol now:(NSDate *)now {
-    NSDictionary *byKey = [TMAlerts alertsForProviders:ps tolerance:tol now:now defaults:NSUserDefaults.standardUserDefaults];
-    NSMutableArray<UNNotificationRequest *> *reqs = [NSMutableArray array];
-    for (TMProvider *p in ps) {
-        NSArray<NSString *> *kinds = p.key ? byKey[p.key] : nil;
-        if (!kinds.count) continue;
-        TMVerdict *v = [TMVerdict verdictFor:p.primaryWindow now:now tolerance:tol];
-        for (NSString *kind in kinds) {
-            UNMutableNotificationContent *c = [UNMutableNotificationContent new];
-            NSString *fmt = [kind isEqualToString:@"strong"] ? TML(@"%@ · push hard") : TML(@"%@ · Overmaxing");
-            c.title = [NSString stringWithFormat:fmt, p.name ?: @""];
-            c.body = v.headline ?: @"";
-            c.sound = UNNotificationSound.defaultSound;
-            NSString *ident = [NSString stringWithFormat:@"tm.%@.%@", p.key, kind];
-            [reqs addObject:[UNNotificationRequest requestWithIdentifier:ident content:c trigger:nil]];
-        }
-    }
-    if (reqs.count) [self deliverAlerts:reqs];
+    dispatch_async(self.queue, ^{
+        // The round can finish after notifications were turned off. Recheck before recording a sent alert.
+        if (![NSUserDefaults.standardUserDefaults boolForKey:kNotificationsKey]) return;
+        NSDictionary *byKey = [TMAlerts alertsForProviders:ps tolerance:tol now:now defaults:NSUserDefaults.standardUserDefaults];
+        if (!byKey.count) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSMutableArray<UNNotificationRequest *> *reqs = [NSMutableArray array];
+            for (TMProvider *p in ps) {
+                NSArray<NSString *> *kinds = p.key ? byKey[p.key] : nil;
+                if (!kinds.count) continue;
+                TMVerdict *v = [TMVerdict verdictFor:p.primaryWindow now:now tolerance:tol];
+                for (NSString *kind in kinds) {
+                    UNMutableNotificationContent *c = [UNMutableNotificationContent new];
+                    NSString *fmt = [kind isEqualToString:@"strong"] ? TML(@"%@ · push hard") : TML(@"%@ · Overmaxing");
+                    c.title = [NSString stringWithFormat:fmt, p.name ?: @""];
+                    c.body = v.headline ?: @"";
+                    c.sound = UNNotificationSound.defaultSound;
+                    NSString *ident = [NSString stringWithFormat:@"tm.%@.%@", p.key, kind];
+                    [reqs addObject:[UNNotificationRequest requestWithIdentifier:ident content:c trigger:nil]];
+                }
+            }
+            if (reqs.count) [self deliverAlerts:reqs];
+        });
+    });
 }
 
 - (void)deliverAlerts:(NSArray<UNNotificationRequest *> *)reqs {
@@ -356,6 +367,7 @@ static NSString *enabledKey(NSString *k) { return [@"enabled." stringByAppending
         dispatch_async(dispatch_get_main_queue(), ^{
             self.busy = NO;
             [self store:p];
+            if (self.refreshPending) [self refresh];
         });
     });
 }

@@ -5,6 +5,12 @@
 #import "../TMReaders.h"
 #import "../TMLocale.h"
 #import "../TMViews.h"
+#include <errno.h>
+#include <signal.h>
+#include <unistd.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <util.h>
 
 static NSString *tmFreshSupport(NSString *name) {
     NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:
@@ -36,6 +42,12 @@ static BOOL tmSameKeys(id obj, NSArray<NSString *> *keys) {
     return [[NSSet setWithArray:((NSDictionary *)obj).allKeys] isEqualToSet:[NSSet setWithArray:keys]];
 }
 
+static NSString *tmExe(NSString *dir, NSString *name, NSString *body) {
+    NSString *path = [dir stringByAppendingPathComponent:name];
+    if (![body writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil]) return nil;
+    return chmod(path.fileSystemRepresentation, 0755) == 0 ? path : nil;
+}
+
 static TMProvider *tmProv(NSString *key, double used, NSDate *reset, NSTimeInterval period, NSDate *at, NSString *error) {
     TMProvider *p = [TMProvider new];
     p.key = key;
@@ -64,10 +76,155 @@ static void show(TMProvider *p) {
     if (p.note) printf("   %s\n", p.note.UTF8String);
 }
 
+// Declared in TMViews.m. The open card draws this; the checks read it back.
+NSDictionary *TMDetailTileCopy(TMWindow *w, TMVerdict *v, BOOL known, BOOL passed,
+                               TMState st, NSDate *now, CGFloat W);
+
+static CGFloat tmLineW(NSString *s) {
+    NSMutableParagraphStyle *ps = [NSMutableParagraphStyle new];
+    ps.lineBreakMode = NSLineBreakByTruncatingTail;
+    NSFont *font = [NSFont monospacedDigitSystemFontOfSize:10.5 weight:NSFontWeightRegular];
+    return [s sizeWithAttributes:@{ NSFontAttributeName: font, NSParagraphStyleAttributeName: ps }].width;
+}
+
+// The runs-out value is 17pt semibold, the same face the tile draws.
+static CGFloat tmValueW(NSString *s) {
+    NSMutableParagraphStyle *ps = [NSMutableParagraphStyle new];
+    ps.lineBreakMode = NSLineBreakByTruncatingTail;
+    NSFont *font = [NSFont monospacedDigitSystemFontOfSize:17 weight:NSFontWeightSemibold];
+    return [s sizeWithAttributes:@{ NSFontAttributeName: font, NSParagraphStyleAttributeName: ps }].width;
+}
+
+// Panel margin 16, tile gap 6, inset 8. Content width is TM_PANEL_W - 32.
+static CGFloat tmInner(NSInteger n) {
+    return (TM_PANEL_W - 32.0 - (n - 1) * 6.0) / (CGFloat)n - 16.0;
+}
+
+static BOOL tmCount(NSString *detail, NSString *count) {
+    return [detail isEqualToString:count] || [detail hasSuffix:[@" \u00B7 " stringByAppendingString:count]];
+}
+
+static NSDictionary *tmTiles(double used, NSDate *reset, NSTimeInterval period, NSDate *now, TMVerdict **out) {
+    TMWindow *w = [TMWindow label:@"Week" used:used reset:reset period:period primary:YES];
+    TMVerdict *v = [TMVerdict verdictFor:w now:now tolerance:10];
+    if (out) *out = v;
+    BOOL passed = reset && [reset timeIntervalSinceDate:now] <= 0;
+    return TMDetailTileCopy(w, v, v.state != TMStateUnknown, passed, v.state, now, TM_PANEL_W - 32.0);
+}
+
+static int tmCheckDetailTiles(void) {
+    [NSApplication sharedApplication];
+    NSDateComponents *c = [NSDateComponents new];
+    c.year = 2030; c.month = 1; c.day = 7; c.hour = 10; c.minute = 0; c.second = 0;
+    NSDate *now = [NSCalendar.currentCalendar dateFromComponents:c];
+    NSTimeInterval period = 7 * 86400.0;
+    NSDate *reset = [now dateByAddingTimeInterval:4 * 86400.0];
+    TMVerdict *base = nil, *uv = nil, *bv = nil, *ov = nil, *lv = nil, *ev = nil, *rv = nil;
+    tmTiles(0, reset, period, now, &base);
+    double exp = base.expected;
+    BOOL it = TMItalian();
+    NSDictionary *under = tmTiles(exp - 23, reset, period, now, &uv);
+    NSDictionary *band = tmTiles(exp, reset, period, now, &bv);
+    NSDictionary *over = tmTiles(exp + 12, reset, period, now, &ov);
+    NSDictionary *limit = tmTiles(100, reset, period, now, &lv);
+    NSDictionary *early = tmTiles(0, [now dateByAddingTimeInterval:period], period, now, &ev);
+    NSDictionary *rst = tmTiles(40, [now dateByAddingTimeInterval:-60], period, now, &rv);
+    BOOL map = uv.state == TMStateUnder && [under[@"used"] isEqualToString:(it ? @"23 in meno" : @"23 less")]
+        && bv.state == TMStateOk && [band[@"used"] isEqualToString:(it ? @"in linea" : @"on target")]
+        && ov.state == TMStateOver && ov.exhaustAt
+        && [over[@"used"] isEqualToString:(it ? @"12 in più" : @"12 more")]
+        && [over[@"endLabel"] isEqualToString:(it ? @"finisce" : @"runs out")]
+        && lv.state == TMStateOver && [limit[@"endDetail"] isEqualToString:(it ? @"limite raggiunto" : @"limit reached")]
+        && isnan(ev.projected) && [early[@"endDetail"] isEqualToString:(it ? @"troppo presto" : @"too early")]
+        && rv.state == TMStateUnknown && [rst[@"endDetail"] isEqualToString:(it ? @"in reset" : @"resetting")]
+        && uv.waste >= 1 && [under[@"endTone"] isEqualToString:@"orange"]
+        && [under[@"endDetail"] isEqualToString:[NSString stringWithFormat:TML(@"waste %@"), TMPct(uv.waste)]];
+    NSString *dayD = tmTiles(20, [now dateByAddingTimeInterval:3 * 86400.0 + 23 * 3600.0 + 41 * 60.0 + 5], period, now, nil)[@"resetDetail"];
+    BOOL day = tmCount(dayD, it ? @"3g 23h 41m 05s" : @"3d 23h 41m 05s") && [dayD containsString:@" \u00B7 "]
+        && [dayD containsString:(it ? @"gen" : @"Jan")] && ![dayD containsString:(it ? @"gennaio" : @"January")]
+        && tmLineW(dayD) <= tmInner(2);
+    NSString *hourD = tmTiles(20, [now dateByAddingTimeInterval:23 * 3600.0 + 41 * 60.0 + 5], period, now, nil)[@"resetDetail"];
+    NSString *minD = tmTiles(20, [now dateByAddingTimeInterval:41 * 60.0 + 5], period, now, nil)[@"resetDetail"];
+    // 12-hour en_US does not fit this tile; 24-hour does. The drawn line follows the measured width.
+    NSString *h12 = @"7\u00A0January\u00A010:41\u202FAM \u00B7 41m 05s";
+    NSString *h24 = it ? @"7\u00A0gennaio\u00A010:41 \u00B7 41m 05s" : @"7\u00A0January\u00A010:41 \u00B7 41m 05s";
+    NSDateFormatter *ck = [NSDateFormatter new];
+    ck.locale = TMLocale();
+    ck.timeZone = NSTimeZone.localTimeZone;
+    [ck setLocalizedDateFormatFromTemplate:@"jmm"];
+    ck.timeZone = NSTimeZone.localTimeZone;
+    NSDate *minAt = [now dateByAddingTimeInterval:41 * 60.0 + 5];
+    BOOL h12now = [[ck stringFromDate:minAt] rangeOfCharacterFromSet:NSCharacterSet.letterCharacterSet].location != NSNotFound;
+    NSString *cand = h12now ? h12 : h24;
+    BOOL clocks = tmLineW(h12) > tmInner(2) && tmLineW(h24) <= tmInner(2);
+    BOOL spans = tmCount(hourD, @"23h 41m 05s") && clocks && tmLineW(minD) <= tmInner(2)
+        && [minD isEqualToString:(tmLineW(cand) <= tmInner(2) ? cand : @"41m 05s")];
+    c.day = 9; c.hour = 23; c.minute = 59;
+    NSString *dropD = tmTiles(20, [NSCalendar.currentCalendar dateFromComponents:c], period, now, nil)[@"resetDetail"];
+    NSString *dropFull = it ? @"9\u00A0gennaio\u00A023:59 \u00B7 2g 13h 59m 00s" : @"9\u00A0January\u00A023:59 \u00B7 2d 13h 59m 00s";
+    BOOL drop = [dropD isEqualToString:(it ? @"2g 13h 59m 00s" : @"2d 13h 59m 00s")] && tmLineW(dropFull) > tmInner(2) && tmLineW(dropD) <= tmInner(2);
+    NSString *lang = TMLanguageCode();
+    BOOL fit = YES;
+    for (NSString *code in @[@"en", @"it"]) {
+        TMSetLanguage(code);
+        BOOL i = [code isEqualToString:@"it"];
+        for (NSString *s in @[[NSString stringWithFormat:TML(@"range %ld\u2013%ld"), 100, 100],
+                              [NSString stringWithFormat:TML(@"%ld less"), 100],
+                              [NSString stringWithFormat:TML(@"waste %@"), @"100%"],
+                              TML(@"limit reached")])
+            fit = fit && tmLineW(s) <= tmInner(3);
+        fit = fit && tmLineW(TML(@"to last until reset")) <= tmInner(2)
+            && tmLineW(i ? @"11\u00A0set \u00B7 3g 23h 41m 05s" : @"11\u00A0Sep \u00B7 3d 23h 41m 05s") <= tmInner(2);
+    }
+    TMSetLanguage(lang);
+    // 40% used, reset in 3.5 days of 7: target 50, band 40–60, projection 80, waste 20, still on pace.
+    TMVerdict *edgeV = nil, *runV = nil, *farV = nil;
+    NSDictionary *edge = tmTiles(40, [now dateByAddingTimeInterval:3.5 * 86400.0], period, now, &edgeV);
+    NSDictionary *run = tmTiles(70, [now dateByAddingTimeInterval:3.5 * 86400.0], period, now, &runV);
+    NSDictionary *far = tmTiles(50, [now dateByAddingTimeInterval:20 * 86400.0], 30 * 86400.0, now, &farV);
+    NSString *runVal = run[@"endValue"], *runDet = run[@"endDetail"];
+    NSString *farVal = far[@"endValue"], *farDet = far[@"endDetail"];
+    BOOL edgeOk = edgeV.state == TMStateOk && fabs(edgeV.expected - 50) < 0.05
+        && fabs(edgeV.projected - 80) < 0.05 && fabs(edgeV.waste - 20) < 0.05
+        && [edge[@"endValue"] isEqualToString:TMPct(80)]
+        && [edge[@"endDetail"] isEqualToString:[NSString stringWithFormat:TML(@"waste %@"), TMPct(20)]]
+        && [edge[@"endTone"] isEqualToString:@"orange"]
+        && [band[@"endDetail"] isEqualToString:TML(@"full use")] && [band[@"endTone"] isEqualToString:@"green"];
+    // 70% with the same window runs out in 1.5 days (Tue 22:00 / 10:00 PM). Value is the weekday.
+    BOOL runOk = runV.state == TMStateOver && runV.exhaustAt
+        && [run[@"endLabel"] isEqualToString:(it ? @"finisce" : @"runs out")]
+        && [runVal isEqualToString:(it ? @"mar" : @"Tue")]
+        && tmValueW(runVal) <= tmInner(3) && tmLineW(runDet) <= tmInner(3)
+        && ([runDet containsString:@"22:00"] || [runDet containsString:@"10:00"]);
+    BOOL farOk = farV.state == TMStateOver && [far[@"endLabel"] isEqualToString:(it ? @"finisce" : @"runs out")]
+        && tmValueW(farVal) <= tmInner(3) && tmLineW(farDet) <= tmInner(3)
+        && [farVal containsString:(it ? @"gen" : @"Jan")] && [farVal rangeOfString:@":"].location == NSNotFound
+        && [farDet rangeOfString:@":"].location != NSNotFound;
+    TMWindow *zw = [TMWindow label:@"Week" used:100 reset:reset period:period primary:YES];
+    TMVerdict *zv = [TMVerdict new]; zv.expected = 99.6;
+    NSDictionary *cap = TMDetailTileCopy(zw, zv, YES, NO, TMStateOver, now, TM_PANEL_W - 32.0);
+    zw.used = 40.4; zv.expected = 40;
+    NSString *u0 = TMDetailTileCopy(zw, zv, YES, NO, TMStateUnder, now, TM_PANEL_W - 32.0)[@"used"];
+    zw.used = 50; zv.expected = 50.4;
+    NSString *o0 = TMDetailTileCopy(zw, zv, YES, NO, TMStateOver, now, TM_PANEL_W - 32.0)[@"used"];
+    BOOL zero = [cap[@"used"] isEqualToString:@""] && [cap[@"endDetail"] isEqualToString:TML(@"limit reached")]
+        && [u0 isEqualToString:TML(@"on target")] && [o0 isEqualToString:TML(@"on target")];
+    BOOL ok = map && day && spans && drop && fit && edgeOk && runOk && farOk && zero;
+    if (!ok) printf("FAIL detail tiles map=%d day=%d spans=%d drop=%d fit=%d edge=%d run=%d far=%d zero=%d day='%s' hour='%s' min='%s' drop='%s' run='%s'/'%s' far='%s'/'%s'\n",
+                    map, day, spans, drop, fit, edgeOk, runOk, farOk, zero, dayD.UTF8String ?: "", hourD.UTF8String ?: "",
+                    minD.UTF8String ?: "", dropD.UTF8String ?: "", runVal.UTF8String ?: "", runDet.UTF8String ?: "",
+                    farVal.UTF8String ?: "", farDet.UTF8String ?: "");
+    else printf("OK detail tiles\n");
+    return ok ? 0 : 1;
+}
+
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         TMSetResourceDirectory([NSFileManager.defaultManager.currentDirectoryPath stringByAppendingPathComponent:@"Resources"]);
         TMSetLanguage(@"en");
+        // Launch flag for a 12-hour en_US clock. Foundation already applied it; it is not a TUI file.
+        if (argc > 2 && !strcmp(argv[1], "-AppleLocale")) { argv += 2; argc -= 2; }
         // Child of the multi-process append test: write `n` samples into `dir`, then exit.
         if (argc == 5 && !strcmp(argv[1], "--append-child")) {
             TMSetSupportDirectoryOverride(@(argv[2]));
@@ -96,6 +253,118 @@ int main(int argc, char **argv) {
             TMProvider *g2 = [TMReaders parseGrok:@"Weekly limit left:\n12%\n" now:now];
             printf("grok left-only fallback: used=%.0f%% %s\n", g2.primaryWindow.used, g2.primaryWindow.used == 88 ? "OK" : "FAIL");
             if (g2.primaryWindow.used != 88) return 1;
+        }
+        // `grok usage --json` (Grok 2.x): weekly window, plan, reset; anything else fails the read.
+        {
+            // Relative to now: a fixed resetsAt becomes a past reset and fails a correct parser.
+            NSISO8601DateFormatter *iso = [NSISO8601DateFormatter new];
+            iso.formatOptions = NSISO8601DateFormatWithInternetDateTime;
+            iso.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0];
+            NSString *resetsAt = [iso stringFromDate:[now dateByAddingTimeInterval:7 * 86400.0]];
+            NSDictionary *j = @{ @"status": @"ok", @"plan": @"Ultra", @"period": @"weekly", @"usedPercent": @81.5,
+                                 @"resetsAt": resetsAt, @"payAsYouGo": @{ @"mode": @"unlimited" } };
+            TMProvider *g = [TMReaders parseGrokUsageJSON:j now:now];
+            BOOL ok = g.windows.count == 1 && g.primaryWindow.used == 81.5 && [g.plan isEqual:@"Ultra"]
+                   && g.primaryWindow.resetAt && !g.error;
+            printf("grok usage json: used=%.1f%% plan=%s %s\n", g.primaryWindow.used, g.plan.UTF8String ?: "-", ok ? "OK" : "FAIL");
+            if (!ok) return 1;
+            NSMutableDictionary *over = [j mutableCopy]; over[@"usedPercent"] = @100.4;
+            TMProvider *gOver = [TMReaders parseGrokUsageJSON:over now:now];
+            BOOL overOk = gOver.windows.count == 1 && gOver.primaryWindow.used == 100.4 && !gOver.error;
+            printf("grok usage json above 100: used=%.1f%% %s\n", gOver.primaryWindow.used, overOk ? "OK" : "FAIL");
+            if (!overOk) return 1;
+            BOOL (^reject)(NSDictionary *) = ^BOOL(NSDictionary *d) {
+                TMProvider *p = [TMReaders parseGrokUsageJSON:d now:now]; return p.error && !p.windows.count; };
+            NSMutableDictionary *bad = [j mutableCopy]; bad[@"status"] = @"error";
+            NSMutableDictionary *odd = [j mutableCopy]; odd[@"period"] = @"hourly";
+            NSMutableDictionary *miss = [j mutableCopy]; [miss removeObjectForKey:@"period"];
+            NSMutableDictionary *nullp = [j mutableCopy]; nullp[@"period"] = NSNull.null;
+            NSMutableDictionary *past = [j mutableCopy]; past[@"resetsAt"] = @"2020-01-01T00:00:00Z";
+            NSMutableDictionary *huge = [j mutableCopy]; huge[@"usedPercent"] = @1000.1;
+            BOOL rej = reject(bad) && reject(odd) && reject(miss) && reject(nullp) && reject(past) && reject(huge);
+            printf("grok usage json rejects non-ok, missing period, past reset, above 1000: %s\n", rej ? "OK" : "FAIL");
+            if (!rej) return 1;
+        }
+        {
+            NSString *dir = tmFreshSupport(@"fakegrok");
+            NSString *sh = tmExe(dir, @"grok",
+                @"#!/bin/bash\nd=$(dirname \"$0\")\n"
+                @"if [ \"$1\" = usage ]; then [ -f \"$d/login-stdout\" ] && { echo 'Choose a sign-in method'; exit 1; }\n"
+                @"  [ -f \"$d/daemon\" ] && { echo \"Grok's background service can't report usage yet\" >&2; exit 1; }\n"
+                @"  echo \"Error: \\`grok usage\\` can't show your plan's usage here yet. Run /usage inside grok instead.\" >&2; exit 1\n"
+                @"fi\n"
+                @"if [ -f \"$d/login-tui\" ]; then echo 'Choose a sign-in method'; echo 'Weekly limit (Ultra)'; echo '50%'; echo 'Resets: March 3, 09:15'\n"
+                @"  IFS= read -r -t 20 _; [ $? = 0 ] && echo typed > \"$d/typed\"; exit 0; fi\n"
+                @"if [ -f \"$d/team\" ]; then echo 'Usage limits are managed by your team.'; echo 'Session usage: no model calls yet in this session.'; exit 0; fi\n"
+                @"echo 'Weekly limit (Ultra)'; echo '50%'; echo 'Resets: March 3, 09:15'\n");
+            NSString *slow = tmExe(dir, @"slow.sh",
+                @"#!/bin/bash\ntrap 'exit 0' TERM\n"
+                @"(trap \"\" TERM; sleep 60) &\nchild=$!\n"
+                @"pgid=$(/usr/bin/python3 -c 'import os; print(os.getpgid(0))')\n"
+                @"printf '%s %s %s\\n' \"$$\" \"$pgid\" \"$child\" > \"$1\"\nwait\n");
+            if (!sh || !slow) { printf("FAIL fake grok\n"); return 1; }
+            int pfd = -1; pid_t probe = forkpty(&pfd, NULL, NULL, NULL); BOOL ptyOK = probe >= 0;
+            if (probe == 0) _exit(0);
+            if (probe > 0) { kill(-probe, SIGKILL); kill(probe, SIGKILL); if (pfd >= 0) close(pfd); int s = 0; waitpid(probe, &s, 0); }
+            NSFileManager *fm = NSFileManager.defaultManager;
+            [NSUserDefaults.standardUserDefaults setObject:sh forKey:@"grokPath"];
+            TMProvider *fb = [TMReaders readGrok];
+            BOOL fbParsed = !fb.error && fb.windows.count == 1 && fb.primaryWindow.used == 50;
+            // Any non-JSON answer falls back to the TUI, not only the shell-route phrase.
+            [@"" writeToFile:[dir stringByAppendingPathComponent:@"daemon"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            TMProvider *dm = [TMReaders readGrok];
+            [NSFileManager.defaultManager removeItemAtPath:[dir stringByAppendingPathComponent:@"daemon"] error:nil];
+            if (ptyOK) fbParsed = fbParsed && !dm.error && dm.windows.count == 1 && dm.primaryWindow.used == 50;
+            BOOL fbOk = fbParsed || (!ptyOK && !fb.windows.count && [fb.error isEqualToString:TML(@"Cannot read /usage from the Grok TUI")]);
+            NSString *signIn = TML(@"Grok is not signed in: run `grok login` in Terminal");
+            [@"" writeToFile:[dir stringByAppendingPathComponent:@"login-stdout"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            TMProvider *lg = [TMReaders readGrok];
+            BOOL lgOk = !lg.windows.count && [lg.error isEqualToString:signIn];
+            [fm removeItemAtPath:[dir stringByAppendingPathComponent:@"login-stdout"] error:nil];
+            BOOL tuiOk = !ptyOK;
+            if (ptyOK) {
+                [@"" writeToFile:[dir stringByAppendingPathComponent:@"login-tui"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                TMProvider *tui = [TMReaders readGrok];
+                tuiOk = !tui.windows.count && [tui.error isEqualToString:signIn] && ![fm fileExistsAtPath:[dir stringByAppendingPathComponent:@"typed"]];
+            }
+            [fm removeItemAtPath:[dir stringByAppendingPathComponent:@"login-tui"] error:nil];
+            TMProvider *panel = [TMReaders parseGrok:@"Usage limits are managed by your team.\nSession usage: no model calls yet in this session.\n" now:now];
+            [@"" writeToFile:[dir stringByAppendingPathComponent:@"team"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            TMProvider *team = [TMReaders readGrok];
+            BOOL teamOk = panel.error && !panel.windows.count && !panel.primaryWindow
+                       && [team.error isEqualToString:TML(@"Cannot read /usage from the Grok TUI")]
+                       && !team.windows.count && !team.primaryWindow;
+            [NSUserDefaults.standardUserDefaults removeObjectForKey:@"grokPath"];
+            NSString *pgPath = [dir stringByAppendingPathComponent:@"pg"]; NSString *out = nil; int st = 0;
+            BOOL finished = [TMReaders runTool:slow args:@[pgPath] timeout:2 output:&out status:&st];
+            long pid = 0, pgid = 0, child = 0; FILE *pf = fopen(pgPath.fileSystemRepresentation, "r");
+            if (pf) { fscanf(pf, "%ld %ld %ld", &pid, &pgid, &child); fclose(pf); }
+            errno = 0; int kc = pgid > 1 ? kill((pid_t)-pgid, 0) : -2; int ke = errno;
+            errno = 0; int cc = child > 1 ? kill((pid_t)child, 0) : -2;
+            BOOL groupDead = !finished && kc == -1 && ke == ESRCH && cc == -1 && errno == ESRCH && pid > 1 && pid == pgid && pgid != (long)getpgrp();
+            if (child > 1) kill((pid_t)child, SIGKILL); if (pid > 1 && pid != getpid()) kill((pid_t)pid, SIGKILL);
+            BOOL ok = fbOk && lgOk && tuiOk && teamOk && groupDead;
+            printf("%s grok fallback/login/group: parsed=%d login=%d tui=%d team=%d group=%d pty=%d\n",
+                   ok ? "OK" : "FAIL", fbParsed, lgOk, tuiOk, teamOk, groupDead, ptyOK);
+            if (!ok) return 1;
+        }
+        // `#!/usr/bin/env faketool-interp` with the interpreter beside the tool, on launchd's PATH.
+        {
+            NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                [NSString stringWithFormat:@"tm-envpath-%d", (int)getpid()]];
+            NSFileManager *fm = NSFileManager.defaultManager;
+            [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+            NSString *tool = tmExe(dir, @"faketool", @"#!/usr/bin/env faketool-interp\n");
+            NSString *interp = tmExe(dir, @"faketool-interp", @"#!/bin/sh\nprintf 'envpath-ok\\n'\n");
+            char *keep = strdup(getenv("PATH") ?: "");
+            setenv("PATH", "/usr/bin:/bin", 1);
+            NSString *out = nil; int st = -1;
+            BOOL ran = tool && interp && [TMReaders runTool:tool args:@[] timeout:5 output:&out status:&st];
+            setenv("PATH", keep, 1); free(keep);
+            BOOL ok = ran && st == 0 && [out isEqualToString:@"envpath-ok\n"];
+            printf("%s shebang interpreter beside the tool (minimal PATH): status=%d\n", ok ? "OK" : "FAIL", st);
+            [fm removeItemAtPath:dir error:nil];
+            if (!ok) return 1;
         }
         // Claude Code /usage panel, as stripped from the TUI.
         {
@@ -205,6 +474,60 @@ int main(int argc, char **argv) {
             printf("%s kimi resets in 2d: %.0f s\n", ok2 ? "OK" : "FAIL", got);
             if (!ok2) return 1;
         }
+        // A reset stays in its own section. Without one, the month verdict stays unknown.
+        {
+            NSString *leak = @"Monthly limit\n35% used\nWeekly limit\n20% used\nresets in 2d\n";
+            TMProvider *k = [TMReaders parseKimi:leak now:fixed];
+            TMWindow *month = nil, *week = nil;
+            for (TMWindow *w in k.windows) {
+                if ([w.label isEqualToString:@"Month"]) month = w;
+                if ([w.label isEqualToString:@"Week"]) week = w;
+            }
+            TMVerdict *mv = month ? [TMVerdict verdictFor:month now:fixed tolerance:10] : nil;
+            NSTimeInterval weekLeft = (week && week.resetAt) ? [week.resetAt timeIntervalSinceDate:fixed] : -1;
+            BOOL leakOk = month && week && !k.error && month.resetAt == nil && mv
+                && fabs(month.used - 35) < 0.01 && fabs(week.used - 20) < 0.01
+                && fabs(weekLeft - 2 * 86400) < 1
+                && [mv.headline isEqualToString:TML(@"Reset time unknown")];
+            NSString *own = @"Monthly limit\n40% used\nresets in 12d\nWeekly limit\n15% used\nresets in 3d\n5h limit\n9% used\nresets in 30m\n";
+            TMProvider *k2 = [TMReaders parseKimi:own now:fixed];
+            double mLeft = -1, wLeft = -1, hLeft = -1;
+            for (TMWindow *win in k2.windows) {
+                double left = win.resetAt ? [win.resetAt timeIntervalSinceDate:fixed] : -1;
+                if ([win.label isEqualToString:@"Month"]) mLeft = left;
+                if ([win.label isEqualToString:@"Week"]) wLeft = left;
+                if ([win.label isEqualToString:@"5 hours"]) hLeft = left;
+            }
+            BOOL ownOk = fabs(mLeft - 12 * 86400) < 1 && fabs(wLeft - 3 * 86400) < 1 && fabs(hLeft - 1800) < 1;
+            printf("%s kimi reset stays in its section\n", leakOk && ownOk ? "OK" : "FAIL");
+            if (!leakOk || !ownOk) return 1;
+        }
+        // "1.5h" is 90 minutes. A trailing word is not part of the duration.
+        {
+            TMProvider *k = [TMReaders parseKimi:@"Monthly limit\n10% used\nresets in 1.5h\n" now:fixed];
+            NSTimeInterval got = [k.primaryWindow.resetAt timeIntervalSinceDate:fixed];
+            NSTimeInterval junk = [TMReaders parseDuration:@"1.5h leftover"];
+            NSTimeInterval full = [TMReaders parseDuration:@"13d 18h 19m"];
+            BOOL ok = k.primaryWindow.resetAt && fabs(got - 1.5 * 3600) < 1 && junk == 0
+                && fabs(full - (13 * 86400.0 + 18 * 3600 + 19 * 60)) < 1;
+            printf("%s kimi decimal duration: %.0f s\n", ok ? "OK" : "FAIL", got);
+            if (!ok) return 1;
+        }
+        // 36 h left is per day; under 24 h is per hour. Same cut as the pill.
+        {
+            NSDate *r36 = [fixed dateByAddingTimeInterval:36 * 3600];
+            TMWindow *w36 = [TMWindow label:@"Week" used:20 reset:r36 period:7 * 86400 primary:YES];
+            TMVerdict *v36 = [TMVerdict verdictFor:w36 now:fixed tolerance:10];
+            NSString *day = [NSString stringWithFormat:TML(@"Use ~%@/day %@"), TMPct(v36.perDay), TMUntil(r36, fixed)];
+            NSDate *r23 = [fixed dateByAddingTimeInterval:23 * 3600];
+            TMWindow *w23 = [TMWindow label:@"Week" used:10 reset:r23 period:7 * 86400 primary:YES];
+            TMVerdict *v23 = [TMVerdict verdictFor:w23 now:fixed tolerance:10];
+            NSString *hour = [NSString stringWithFormat:TML(@"Use ~%@/hour %@"), TMPct(v23.perHour), TMUntil(r23, fixed)];
+            BOOL ok = [v36.headline isEqualToString:day] && [v23.headline isEqualToString:hour];
+            printf("%s pace unit at 36h / 23h: %s | %s\n", ok ? "OK" : "FAIL",
+                   (v36.headline ?: @"").UTF8String, (v23.headline ?: @"").UTF8String);
+            if (!ok) return 1;
+        }
         // Missing or null percents add no window and do not crash.
         {
             TMProvider *miss = [TMReaders parseOllamaBalance:@{@"included": @{@"weekly": @{}}} plan:@"pro"];
@@ -295,6 +618,24 @@ int main(int argc, char **argv) {
                 + [TMSamples samplesForKey:@"Grok" reset:reset period:period].count;
             printf("%s samples rejected (error, period, key): %lu\n", n == 0 ? "OK" : "FAIL", (unsigned long)n);
             if (n != 0) return 1;
+        }
+        {
+            long long mid = tmMidMonth();
+            NSDate *reset = [NSDate dateWithTimeIntervalSince1970:mid + 120];
+            NSDate *at = [NSDate dateWithTimeIntervalSince1970:mid], *late = [NSDate dateWithTimeIntervalSince1970:mid + 180];
+            NSTimeInterval period = 7 * 86400.0;
+            NSString *dir = tmFreshSupport(@"past-reset");
+            [TMHistory recordProvider:tmProv(@"grok", 82, reset, period, at, nil)];
+            [TMHistory recordProvider:tmProv(@"grok", 1, reset, period, reset, nil)];
+            [TMHistory recordProvider:tmProv(@"grok", 0, reset, period, late, nil)];
+            [TMSamples recordProvider:tmProv(@"grok", 0, reset, period, late, nil)];
+            NSString *csv = [NSString stringWithContentsOfFile:[dir stringByAppendingPathComponent:tmMonthFile(at)] encoding:NSUTF8StringEncoding error:nil] ?: @"";
+            NSUInteger rows = 0; for (NSString *row in [csv componentsSeparatedByString:@"\n"]) if (row.length) rows++;
+            [TMHistory recordProvider:tmProv(@"grok", 5, [reset dateByAddingTimeInterval:period], period, [late dateByAddingTimeInterval:60], nil)];
+            NSArray<NSNumber *> *f = [TMHistory finalsForKey:@"grok"];
+            BOOL ok = rows == 1 && f.count == 1 && fabs(f[0].doubleValue - 82) < 0.001;
+            printf("%s past reset keeps the closing sample: rows=%lu\n", ok ? "OK" : "FAIL", (unsigned long)rows);
+            if (!ok) return 1;
         }
         {
             TMSample *good = [TMSamples parseLine:@"1700000000,grok,12.50,1700604800,604800" key:@"grok"];
@@ -425,11 +766,21 @@ int main(int argc, char **argv) {
             [@"mid\n" writeToFile:[dir stringByAppendingPathComponent:keepName] atomically:YES encoding:NSUTF8StringEncoding error:nil];
             [@"keep\n" writeToFile:[dir stringByAppendingPathComponent:@"samples-notes.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
             [@"x\n" writeToFile:[dir stringByAppendingPathComponent:@"other.csv"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            NSString *keepPath = [dir stringByAppendingPathComponent:keepName];
+            NSString *hist = [dir stringByAppendingPathComponent:@"history.json"];
+            NSData *histBody = [@"{}\n" dataUsingEncoding:NSUTF8StringEncoding];
+            [histBody writeToFile:hist atomically:YES];
+            NSFileManager *fm = NSFileManager.defaultManager;
+            [fm setAttributes:@{NSFilePosixPermissions: @0644} ofItemAtPath:keepPath error:nil];
+            [fm setAttributes:@{NSFilePosixPermissions: @0644} ofItemAtPath:hist error:nil];
+            (void)[TMPlanAdvisor supportDirectory];
+            BOOL histTight = ([[fm attributesOfItemAtPath:hist error:nil][NSFilePosixPermissions] unsignedShortValue] & 0777) == 0600
+                && [[NSData dataWithContentsOfFile:hist] isEqualToData:histBody];
             NSDate *reset = [now dateByAddingTimeInterval:2 * 86400];
             [TMHistory recordProvider:tmProv(@"grok", 12, reset, 7 * 86400.0, now, nil)];
-            NSFileManager *fm = NSFileManager.defaultManager;
             BOOL ok = ![fm fileExistsAtPath:[dir stringByAppendingPathComponent:dropName]]
-                && [fm fileExistsAtPath:[dir stringByAppendingPathComponent:keepName]]
+                && [[NSString stringWithContentsOfFile:keepPath encoding:NSUTF8StringEncoding error:nil] isEqualToString:@"mid\n"]
+                && ([[fm attributesOfItemAtPath:keepPath error:nil][NSFilePosixPermissions] unsignedShortValue] & 0777) == 0600 && histTight
                 && [fm fileExistsAtPath:[dir stringByAppendingPathComponent:@"samples-notes.txt"]]
                 && [fm fileExistsAtPath:[dir stringByAppendingPathComponent:@"other.csv"]]
                 && [fm fileExistsAtPath:[dir stringByAppendingPathComponent:tmMonthFile(now)]]
@@ -673,6 +1024,36 @@ int main(int argc, char **argv) {
             if (!ok) return 1;
         }
         {
+            NSString *dir = tmFreshSupport(@"lock");
+            [NSFileManager.defaultManager createDirectoryAtPath:[dir stringByAppendingPathComponent:@"alerts.lock"]
+                                     withIntermediateDirectories:NO attributes:nil error:nil];
+            NSString *suite = [NSString stringWithFormat:@"tm-logic-lock-%d", (int)NSProcessInfo.processInfo.processIdentifier];
+            NSUserDefaults *d = [[NSUserDefaults alloc] initWithSuiteName:suite];
+            [d removePersistentDomainForName:suite];
+            NSDate *now = [NSDate date];
+            TMProvider *p = tmProv(@"claude", 70, [now dateByAddingTimeInterval:4 * 86400], 7 * 86400.0, now, nil);
+            NSDictionary *a = [TMAlerts alertsForProviders:@[p] tolerance:10 now:now defaults:d];
+            NSDictionary *stored = [d dictionaryForKey:@"alerts.sent"];
+            BOOL produced = [a isEqualToDictionary:@{@"claude": @[@"over"]}]
+                && [stored[@"claude|Week"][@"over"] boolValue];
+            [d removePersistentDomainForName:suite];
+            printf("%s alert lock unavailable still decides\n", produced ? "OK" : "FAIL");
+            if (!produced) return 1;
+        }
+        {
+            NSString *suite = [NSString stringWithFormat:@"tm-logic-notes-%d", (int)NSProcessInfo.processInfo.processIdentifier];
+            NSUserDefaults *d = [[NSUserDefaults alloc] initWithSuiteName:suite];
+            [d removePersistentDomainForName:suite];
+            [d setBool:NO forKey:@"notifications"];
+            NSDate *now = [NSDate date];
+            TMProvider *p = tmProv(@"claude", 70, [now dateByAddingTimeInterval:4 * 86400], 7 * 86400.0, now, nil);
+            NSDictionary *a = [TMAlerts alertsForProviders:@[p] tolerance:10 now:now defaults:d];
+            BOOL off = a.count == 0 && [d dictionaryForKey:@"alerts.sent"] == nil;
+            [d removePersistentDomainForName:suite];
+            printf("%s alert switch off records nothing\n", off ? "OK" : "FAIL");
+            if (!off) return 1;
+        }
+        {
             BOOL it = TMItalian();
             NSString *push = [NSString stringWithFormat:TML(@"%@ · push hard"), @"Grok"];
             NSString *over = [NSString stringWithFormat:TML(@"%@ · Overmaxing"), @"Grok"];
@@ -905,39 +1286,6 @@ int main(int argc, char **argv) {
             printf("%s status report: unknown verdict has null numbers, no read time is stale\n", ok ? "OK" : "FAIL");
             if (!ok) return 1;
         }
-        // Italian article in front of the percent the sentences actually show.
-        if (TMItalian()) {
-            NSString *used8 = [TMPctLead(TML(@"You've used "), 8) stringByAppendingString:TMPct(8)];
-            NSString *at80 = [TMPctLead(TML(@"; by now you should be at about "), 80) stringByAppendingString:TMPct(80)];
-            NSString *under15 = [TMPctLead(TML(@"Stay under "), 1.5) stringByAppendingString:TMPct(1.5)];
-            NSString *used18 = [TMPctLead(TML(@"You've used "), 18) stringByAppendingString:TMPct(18)];
-            NSString *about100 = [TMPctLead(TML(@"Use about "), 100) stringByAppendingString:TMPct(100)];
-            NSString *used0 = [TMPctLead(TML(@"You've used "), 0) stringByAppendingString:TMPct(0)];
-            NSString *at0 = [TMPctLead(TML(@"; by now you should be at about "), 0) stringByAppendingString:TMPct(0)];
-            NSString *used04 = [TMPctLead(TML(@"You've used "), 0.4) stringByAppendingString:TMPct(0.4)];
-            NSString *waste82 = [TMPctLead(TML(@" and waste "), 8.2) stringByAppendingString:TMPct(8.2)];
-            // 10.5 prints as an integer ("10%"); 8.5 keeps a decimal ("8,5%").
-            // The article follows that printed whole number, not a second rounding.
-            NSString *pct85 = TMPct(8.5);
-            NSString *used105 = [TMPctLead(TML(@"You've used "), 10.5) stringByAppendingString:TMPct(10.5)];
-            NSString *used85 = [TMPctLead(TML(@"You've used "), 8.5) stringByAppendingString:pct85];
-            BOOL ok = [used8 isEqualToString:@"Hai usato l'8%"]
-                && [at80 isEqualToString:@"; a questo punto dovresti essere intorno all'80%"]
-                && [under15 isEqualToString:@"Non superare l'1,5%"]
-                && [used18 isEqualToString:@"Hai usato il 18%"]
-                && [about100 isEqualToString:@"Usa in media il 100%"]
-                && [used0 isEqualToString:@"Hai usato lo 0%"]
-                && [at0 isEqualToString:@"; a questo punto dovresti essere intorno allo 0%"]
-                && [used04 isEqualToString:@"Hai usato lo 0,4%"]
-                && [waste82 isEqualToString:@" e ne sprecherai l'8,2%"]
-                && [used105 isEqualToString:@"Hai usato il 10%"]
-                && [pct85 isEqualToString:@"8,5%"]
-                && [used85 isEqualToString:@"Hai usato l'8,5%"];
-            printf("%s italian percent article: %s | %s | %s | %s | %s | %s\n", ok ? "OK" : "FAIL",
-                   used8.UTF8String, at80.UTF8String, under15.UTF8String, used0.UTF8String,
-                   used105.UTF8String, used85.UTF8String);
-            if (!ok) return 1;
-        }
         {
             BOOL fits = TMPercentFitsInside(40, 20);
             BOOL tight = !TMPercentFitsInside(30, 20);
@@ -948,6 +1296,7 @@ int main(int argc, char **argv) {
             printf("%s percent fits inside the fill\n", ok ? "OK" : "FAIL");
             if (!ok) return 1;
         }
+        if (tmCheckDetailTiles()) return 1;
         printf("OK\n");
     }
     return 0;
