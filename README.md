@@ -207,5 +207,13 @@ tools/bin/harness <folder>
 
 Strings: the key is the English sentence. Italian translations live in `Resources/it.lproj/Localizable.strings`.
 
+## Credits
+
+- Claude, Kimi, and Ollama logos: [Simple Icons](https://simpleicons.org), CC0 1.0.
+- Grok logo: [LobeHub Icons](https://github.com/lobehub/lobe-icons), MIT License, Copyright (c) 2023 LobeHub. The full notice is in `Resources/logos/LICENSE-lobehub.txt`.
+- Titan One font: SIL Open Font License 1.1, in `Resources/fonts/TitanOne-OFL.txt`.
+
+Claude, Grok, Kimi, and Ollama are trademarks of their respective owners. Tokenmaxxing is not affiliated with or endorsed by them.
+
 ---
 Made by [Ozon LLP](https://ozonllp.com) · MIT License
